@@ -112,6 +112,16 @@
 //{ "key": "SoAiAiPanSo", "name": "🎠爱盘┃综合🎠", "type": 3, "api": "csp_SoAiAiPanSoGuard", "searchable": 1, "changeable": 1 }, 
 //{ "key": "SoAiPanSoo", "name": "🎠九七┃综合🎠", "type": 3, "api": "csp_SoAiPanSooGuard", "searchable": 1, "changeable": 1 }, 
 
+{ "key": "ManJuAiHongGuo", "name": "🍉漫短┃红果🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiHongGuoGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "ManJuAiHuoLong", "name": "🍉漫剧┃小龙🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiHuoLongGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "ManJuAiQiMao", "name": "🍉漫剧┃小猫🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiQiMaoGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "ManJuAiXiFan", "name": "🍉漫短┃小喜🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiXiFanGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "ManJuAiHeMa", "name": "🍉漫短┃小马🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiHeMaGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "DuanJuAiHaoKan", "name": "🍉短剧┃好看🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiHaoKanGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "DuanJuAiQiMiao", "name": "🍉短剧┃小猫🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiQiMiaoGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "DuanJuAiXingYa", "name": "🍉短剧┃星星🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiXingYaGuard", "searchable":0, "changeable": 0 }, 
+{ "key": "DuanJuAiWeiGuan", "name": "🍉短剧┃小薇🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiWeiGuanGuard", "searchable":0, "changeable": 0 },
+
 { "key": "LiveAiHuYa", "name": "🐯虎牙┃直播🐯", "type": 3, "api": "csp_LiveAiHuYaGuard", "searchable": 0, "changeable": 0 }, 
 { "key": "LiveAiDouYu", "name": "🐳斗鱼┃直播🐳", "type": 3, "api": "csp_LiveAiDouYuGuard", "searchable": 0, "changeable": 0 }, 
 

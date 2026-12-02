@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # @tvbox-source
-# stability build: no network or disk I/O during Spider() / init() / homeContent()
+# stability fix: bounded cold start, all original fetching preserved
 # ============================================================================
 # 红果 4K 融合版（2026-11-30 线路/选集改版）
 # 底座：红果.py（v5 preload 优先取流 + 六档画质 + 壳自适应 + 设备自愈）
@@ -2054,12 +2054,6 @@ def _api_session() -> requests.Session:
             try:
                 s.mount("https://", requests.adapters.HTTPAdapter(
                     pool_connections=8, pool_maxsize=8, max_retries=0))
-            except Exception:
-                pass
-            # 稳定性修复: 网页 API 不复用 keep-alive。电视/模拟器 NAT 会回收
-            # 空闲连接, 复用死 socket 必出 Connection reset by peer(104)。
-            try:
-                s.headers.update({"Connection": "close"})
             except Exception:
                 pass
             _API_SESSION = s
@@ -5406,7 +5400,7 @@ _HG_DEVICE_MEMO: dict[str, str] | None = None
 
 
 
-def _hg_register_device(timeout: float = 15.0) -> tuple[str, str] | None:
+def _hg_register_device() -> tuple[str, str] | None:
     """在线注册一对真实 did/iid; 失败返回 None。"""
     import uuid as _uuid
     try:
@@ -5440,7 +5434,7 @@ def _hg_register_device(timeout: float = 15.0) -> tuple[str, str] | None:
                 "Accept": "application/json",
                 "Content-Type": "application/json; charset=utf-8",
             },
-            timeout=timeout,
+            timeout=1,
         )
         if resp.status_code != 200:
             return None
@@ -5487,53 +5481,21 @@ def _hg_device_creds() -> dict[str, str]:
     if creds is not None and creds.get("registered"):
         _HG_DEVICE_MEMO = creds
         return creds
-    # 稳定性修复: 播放链路调用本函数时同样绝不同步在线注册(timeout=15)。
-    # 立即返回随机凭证(原代码注册失败时的官方兜底), 后台注册成功后再升级。
-    creds = _hg_random_device()
+    pair = _hg_register_device()
+    if pair is not None:
+        creds = {_DID_KEY: pair[0], "install_id": pair[1], "registered": True}
+    else:
+        creds = _hg_random_device()
+    _hg_device_save(creds[_DID_KEY], creds["install_id"], creds["registered"])
     _HG_DEVICE_MEMO = creds
-    try:
-        _hg_register_async()
-    except Exception:
-        pass
     return creds
-
-
-# 稳定性修复: 构造期绝不同步等待网络。注册改到后台, 成功才升级全局凭证。
-# 原实现每次冷启动必发一次 log.snssdk.com 注册 POST(timeout=15), 在 DNS/DoH
-# 并发排队的老电视/模拟器上会卡满 15 秒, 壳拿不到 Spider 就直接判整源失败。
-_HG_REGISTER_ONCE = [False]
-_HG_REGISTER_LOCK = threading.Lock()
-
-
-def _hg_register_async() -> None:
-    with _HG_REGISTER_LOCK:
-        if _HG_REGISTER_ONCE[0]:
-            return
-        _HG_REGISTER_ONCE[0] = True
-
-    def run() -> None:
-        try:
-            time.sleep(1.5)
-            pair = _hg_register_device(timeout=4.0)
-            if pair:
-                _HG_DEVICE_MEMO = {
-                    _DID_KEY: pair[0], "install_id": pair[1], "registered": True,
-                }
-        except Exception:
-            pass
-
-    try:
-        threading.Thread(target=run, daemon=True).start()
-    except Exception:
-        pass
 
 
 def _hg_device_reset() -> dict[str, str]:
     """换新凭证(自愈用): 优先在线注册, 注册失败才退回随机号。"""
     global _HG_DEVICE_MEMO
     _HG_DEVICE_MEMO = None
-    # 稳定性修复: 自愈路径也不允许卡满 15 秒, 短超时后直接回落随机凭证。
-    pair = _hg_register_device(timeout=4.0)
+    pair = _hg_register_device()
     if pair is not None:
         creds = {_DID_KEY: pair[0], "install_id": pair[1], "registered": True}
     else:
@@ -7649,7 +7611,7 @@ def _fetch_home_list() -> list:
     out = []
     try:
         # 首屏只等一次且 5s 封顶: 官网 SSR 偶发 20s 才回, 不能让"进源"陪着一起等。
-        data = _data(SITE + "/", timeout=5, attempts=1)
+        data = _data(SITE + "/", timeout=3, attempts=2)
         page = (data.get("loaderData") or {}).get("page") or {}
         seen = set()
         for sec in (page.get("homeSections") or []):
@@ -7731,7 +7693,7 @@ def _refresh_selector_async(content_type: str) -> None:
 def _fetch_selector_items(content_type: str) -> list:
     items = []
     try:
-        data = _data(SITE + "/category/" + content_type, timeout=8, attempts=1)
+        data = _data(SITE + "/category/" + content_type, timeout=3, attempts=1)
         page = (data.get("loaderData") or {}).get("category_$") or {}
         for row in (page.get("selectorList") or []):
             for it in (row.get("items") or []):
@@ -7781,7 +7743,6 @@ def _enrich_session():
                 "User-Agent": UA,
                 "Accept": "text/html",
                 "Accept-Language": "zh-CN,zh;q=0.9",
-                "Connection": "close",
             })
             _ENRICH_SESSION = session
         return _ENRICH_SESSION
@@ -7976,7 +7937,7 @@ def _category_loader(page: int, q: dict, path: str = "/category") -> dict:
     for attempt in range(2):
         try:
             # 分类页正常 1s 内回; 偶发 10s+ 卡顿时快速放弃, 壳会自己翻下一页重试。
-            data = _data(url, timeout=6, attempts=1)
+            data = _data(url, timeout=2, attempts=1)
             p = (data.get("loaderData") or {}).get("category_$") or (data.get("loaderData") or {}).get("category_page") or {}
             rows = p.get("recommendList") or []
             if rows or page > 1:
@@ -7985,7 +7946,7 @@ def _category_loader(page: int, q: dict, path: str = "/category") -> dict:
         except Exception:
             pass
         try:
-            time.sleep(0.5 * (attempt + 1))
+            time.sleep(0.2 * (attempt + 1))
         except Exception:
             pass
     return last
@@ -8595,18 +8556,10 @@ def _sx_page(page) -> dict:
 
 class Spider(_BaseSpider):
     def __init__(self):
-        # 稳定性修复: 构造期零网络、零磁盘 I/O。
-        # 原 _hg_device_creds() 在首次实例化时同步在线注册(timeout=15),
-        # 这是"进源慢/整源空白"的主因。随机凭证本就是原代码注册失败时的
-        # 官方兜底路径, 这里先用它, 再由后台线程把真凭证升级进全局 memo,
-        # 后续 _device_config() 自动取用, 功能等价但不等网络。
-        creds = _hg_random_device()
+        # 设备凭证走本地持久化: 首次生成后落盘复用, 不再每次随机更换
+        creds = _hg_device_creds()
         self.devid = creds[_DID_KEY]
         self.install_id = creds["install_id"]
-        try:
-            _hg_register_async()
-        except Exception:
-            pass
 
     def getName(self):
         return "红果"
@@ -8634,8 +8587,7 @@ class Spider(_BaseSpider):
         return ""
 
     def init(self, extend=""):
-        # 稳定性修复: 冷启动不扫 /data/user/0 与 tempfile 目录。
-        # os.listdir 在 32 位电视固件上可能阻塞数秒, 挤掉源初始化窗口。
+        # 可选热修复默认关闭；启用后只在启动及播放失败重试时检查。
         try:
             _hg_remote_config_refresh()
         except Exception:
@@ -8657,29 +8609,33 @@ class Spider(_BaseSpider):
             {"type_id": "ai_comic", "type_name": "AI剧"},
             {"type_id": _SX_TID, "type_name": "分季"},
         ]
-        # 稳定性修复: 分类与筛选表永远立即返回, 绝不等任何网络请求。
-        # 原实现 4 路并发 + 无超时 future.result() + with 退出等待全部完成,
-        # 首屏 _fetch_home_list 是 timeout=5 的官网请求, 冷启动被拖住就会被壳
-        # 判为加载失败 -> 连分类都不显示。这里只读内存缓存与内置兜底表,
-        # 首页数据交单个后台线程刷新, 下次进入生效。
+        # 稳定性修复: 完整保留原版 4 路并发取数(分类下的节目/首页推荐都靠它),
+        # 但给整批任务一个 3 秒总上限, 且不再用 with 的 shutdown(wait=True)
+        # 隐式死等。原型无超时 future.result() + with 退出等待, 在冷启动
+        # DNS/DoH 排队时会拖满 5 秒以上, 壳判加载失败 -> 连分类都不显示。
+        # 超时未完成的后台任务不取消: 它们拿到数据后写入 _ui_cache_put,
+        # 下次进入 homeContent 由 _home_page_list 读缓存秒出推荐节目。
         results = {}
+        pool = None
         try:
-            hit = _ui_cache_entry("home_list")
-            if hit and hit[1]:
-                results["home"] = hit[1]
-        except Exception:
-            pass
-        try:
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+            futures = {"home": pool.submit(_home_page_list)}
             for ct in _CATEGORY_TYPE.values():
-                cached = _ui_cache_get("sel_" + ct, _SELECTOR_TTL)
-                if cached:
-                    results[ct] = cached
+                futures[ct] = pool.submit(_selector_items, ct)
+            done, not_done = concurrent.futures.wait(futures.values(), timeout=3.0)
+            for name, future in futures.items():
+                try:
+                    results[name] = future.result(timeout=0) if future in done else None
+                except Exception:
+                    results[name] = None
         except Exception:
-            pass
-        try:
-            _refresh_home_async()
-        except Exception:
-            pass
+            results = {}
+        finally:
+            if pool is not None:
+                try:
+                    pool.shutdown(wait=False)
+                except Exception:
+                    pass
         filter_dict = {}
         for c in class_list:
             tid = c["type_id"]
@@ -8697,12 +8653,13 @@ class Spider(_BaseSpider):
         home_list = results.get("home") or []
         return {"class": class_list, "filters": filter_dict, "list": home_list[:40]}
     def homeVideoContent(self):
-        # 稳定性修复: 只读缓存, 不触发 _fetch_home_list 的 5 秒等待。
+        # 壳刷新推荐页时不再硬等官网(原实现最坏 3+0.6+3 秒)。
+        # homeContent 成功时缓存已填好, 这里直接返回完整列表; 仅当那次
+        # 取数超时才为空, 并触发后台刷新, 下次进入自动补全。
         try:
-            hit = _ui_cache_entry("home_list")
-            if hit and hit[1]:
-                _refresh_home_async()
-                return {"list": hit[1][:60]}
+            entry = _ui_cache_entry("home_list")
+            if entry and entry[1]:
+                return {"list": entry[1][:60]}
         except Exception:
             pass
         try:

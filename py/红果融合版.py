@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # @tvbox-source
+# stability build: homeContent returns categories without waiting for network
 # ============================================================================
 # 红果 4K 融合版（2026-11-30 线路/选集改版）
 # 底座：红果.py（v5 preload 优先取流 + 六档画质 + 壳自适应 + 设备自愈）
@@ -2053,6 +2054,13 @@ def _api_session() -> requests.Session:
             try:
                 s.mount("https://", requests.adapters.HTTPAdapter(
                     pool_connections=8, pool_maxsize=8, max_retries=0))
+            except Exception:
+                pass
+            # 稳定性修复: 不复用 keep-alive。电视/模拟器 NAT 与老 TLS 栈
+            # 会回收空闲连接, 复用死 socket 必出 Connection reset by peer(104)。
+            # 只作用于网页 API 会话; 媒体分片会话仍保留长连接以免拖慢播放。
+            try:
+                s.headers.update({"Connection": "close"})
             except Exception:
                 pass
             _API_SESSION = s
@@ -7742,6 +7750,7 @@ def _enrich_session():
                 "User-Agent": UA,
                 "Accept": "text/html",
                 "Accept-Language": "zh-CN,zh;q=0.9",
+                "Connection": "close",
             })
             _ENRICH_SESSION = session
         return _ENRICH_SESSION
@@ -8586,14 +8595,10 @@ class Spider(_BaseSpider):
         return ""
 
     def init(self, extend=""):
-        # 可选热修复默认关闭；启用后只在启动及播放失败重试时检查。
+        # 稳定性修复: 冷启动不做磁盘扫描。老电视/模拟器上遍历私有目录
+        # 可能占用数秒, 会挤掉壳给源初始化的窗口, 导致分类直接空白。
         try:
             _hg_remote_config_refresh()
-        except Exception:
-            pass
-        # 老版本遗留的磁盘解密缓存升级后一次性清掉; 之后零视频落盘。
-        try:
-            _hg_legacy_cache_purge()
         except Exception:
             pass
         return None
@@ -8613,20 +8618,29 @@ class Spider(_BaseSpider):
             {"type_id": "ai_comic", "type_name": "AI剧"},
             {"type_id": _SX_TID, "type_name": "分季"},
         ]
-        # 首页列表 + 三套筛选表同一个线程池并发拉取; 命中磁盘缓存时直接返回, 启动不再等网络。
+        # 稳定性修复: 分类与筛选表永远立即返回, 绝不等任何网络请求。
+        # 冷启动时壳只给很短的加载窗口; 一旦 homeContent 被官网请求拖住,
+        # 整源会被判为加载失败, 表现就是"连分类都不显示"。
+        # 这里只读内存缓存 + 内置兜底表, 首页数据交给单个后台线程刷新,
+        # 下次进入自动生效。这也把冷启动并发请求从 4 个降到 1 个。
         results = {}
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                futures = {"home": pool.submit(_home_page_list)}
-                for ct in _CATEGORY_TYPE.values():
-                    futures[ct] = pool.submit(_selector_items, ct)
-                for name, future in futures.items():
-                    try:
-                        results[name] = future.result()
-                    except Exception:
-                        results[name] = None
+            hit = _ui_cache_entry("home_list")
+            if hit and hit[1]:
+                results["home"] = hit[1]
         except Exception:
-            results = {}
+            pass
+        try:
+            for ct in _CATEGORY_TYPE.values():
+                cached = _ui_cache_get("sel_" + ct, _SELECTOR_TTL)
+                if cached:
+                    results[ct] = cached
+        except Exception:
+            pass
+        try:
+            _refresh_home_async()
+        except Exception:
+            pass
         filter_dict = {}
         for c in class_list:
             tid = c["type_id"]
@@ -8644,10 +8658,19 @@ class Spider(_BaseSpider):
         home_list = results.get("home") or []
         return {"class": class_list, "filters": filter_dict, "list": home_list[:40]}
     def homeVideoContent(self):
+        # 稳定性修复: 只读缓存, 不触发 _fetch_home_list 的 5 秒等待。
         try:
-            return {"list": _home_page_list()[:60]}
+            hit = _ui_cache_entry("home_list")
+            if hit and hit[1]:
+                _refresh_home_async()
+                return {"list": hit[1][:60]}
         except Exception:
-            return {"list": []}
+            pass
+        try:
+            _refresh_home_async()
+        except Exception:
+            pass
+        return {"list": []}
 
     def _query(self, pg, q=None):
         try:

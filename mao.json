@@ -57,18 +57,7 @@
 { "key": "AiNewYiDong4K", "name": "💓移动┃4K💓", "type": 3, "api": "csp_AiNewYiDong4KGuard", "searchable": 1, "quickSearch":1, "changeable": 1 }, 
 { "key": "原盘", "name": "💓原盘┃夸克💓", "type": 3, "api": "csp_AiNewZhiNan4KGuard", "searchable": 1,"quickSearch":1, "changeable": 1 },
 
-//需注册
-//{ "key": "AiNewPanLian", "name": "💓盘链┃4K💓", "type": 3, "api": "csp_AiNewPanLianGuard", "searchable": 1, "quickSearch": 1, "changeable": 1 }, 
-//{ "key": "蜗牛", "name": "💓蜗牛┃💓", "type": 3, "api": "csp_AiNewWoNiu4KGuard", "searchable": 1, "quickSearch":1, "changeable": 1 }, 
-
 { "key": "AiPan1Me", "name": "🎠123社区┃123🎠", "type": 3, "api": "csp_AiPan1MeGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 
-
-//可播放无海报
-//{ "key": "SoAiHaiYin", "name": "🎠盘搜┃综合🎠", "type": 3, "api": "csp_SoAiHaiYinGuard", "searchable": 1, "changeable": 1 }, 
-//{ "key": "AiNewJuTou", "name": "🎠剧透┃4K🎠", "type": 3, "api": "csp_AiNewJuTouGuard", "searchable": 1, "quickSearch":1, "changeable": 1 }, 
-//{ "key": "SoAiQuPanShe", "name": "🎠趣搜┃百度🎠", "type": 3, "api": "csp_SoAiQuPanSheGuard", "searchable": 1, "changeable": 1 }, 
-//{ "key": "SoKaKa", "name": "🎠卡卡┃综合🎠", "type": 3, "api": "csp_SoKaKaGuard", "searchable": 1, "changeable": 1 },
-//{ "key": "SoAiQuanPanGuard", "name": "🎠全盘┃综合🎠", "type": 3, "api": "csp_SoAiQuanPanGuard", "searchable": 1, "changeable": 0 },
 
 { "key": "ManJuAiHongGuo", "name": "🍉漫短┃红果🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiHongGuoGuard", "searchable":0, "changeable": 0 }, 
 { "key": "ManJuAiHuoLong", "name": "🍉漫剧┃火龙🍉", "type": 3, "类型": "短剧", "api": "csp_ManJuAiHuoLongGuard", "searchable":0, "changeable": 0 }, 

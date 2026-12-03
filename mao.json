@@ -12,7 +12,6 @@
 //王二小(SP)
 {"key":"Douban","name":"🐮豆瓣🐮","type":3,"api":"csp_NewDouBanGuard","searchable":0,"quickSearch":0,"filterable":0,"ext":"./wex/douban.txt"},
 {"key":"Wexokconfig","name":"🐮配置🐮","type":3,"api":"csp_PanConfigGuard","searchable":0,"changeable":0,"indexs":0},
-{ "key": "MyPan", "name": "🐮我的┃网盘🐮", "type": 3,"api": "csp_MyPanGuard", "searchable": 0, "changeable": 0, "indexs": 0, "style": { "type": "list" } },
 { "key": "WexAiBoBo", "name": "💥伯伯┃秒播💥", "type": 3, "api": "csp_WexAiBoBoGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 
 { "key": "WexAiReBo", "name": "💥热播┃秒播💥", "type": 3, "api": "csp_WexAiReBoGuard", "searchable": 1, "quickSearch":1,"changeable": 1 }, 
 {"key": "WexAiYueYue","name": "💥闪电┃秒播💥","type": 3,"api": "csp_WexAiYueYueGuard","searchable": 1,"quickSearch":1,"changeable": 1},
@@ -42,14 +41,7 @@
 //PY 
 { "key": "py_98直播", "name": "🔥98直播(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/98直播.py","playerType": 1, "timeout": 120},
 { "key": "py_央视节目", "name": "🔥央视节目(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/央视节目.py"},
-{ "key": "py_红果短剧", "name": "🔥红果短剧(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/红果融合版.py","playerType": 1, "timeout": 120},
 	
-//采集
-{"key":"量子","name":"🐝量子(🏀NBA回看)","type": 1,"api": "https://cj.lziapi.com/api.php/provide/vod/from/lzm3u8", "searchable":0, "quickSearch":0,"changeable": 1,"categories": ["篮球","记录片", "足球", "动作片", "喜剧片", "科幻片", "恐怖片", "大陆综艺" ] },
-{"key":"暴风","name":"🐝暴风(🏀NBA回看)","type": 1,"api": "https://bfzyapi.com/api.php/provide/vod/?","searchable":0,"quickSearch":0,"categories": [ "篮球","纪录片","足球", "动作片", "喜剧片", "科幻片", "恐怖片", "大陆综艺"] },
-{"key":"非凡","name":"🐝非凡(采集)","type": 1,"api": "http://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8", "searchable":0,"quickSearch":0, "changeable": 1,"categories": [ "记录片", "足球","体育","体育赛事", "动作片", "喜剧片", "科幻片", "恐怖片", "大陆综艺" ] },
-{"key":"电影天堂","name":"🐝电影天堂(采集)","type":1,"api":"http://caiji.dyttzyapi.com/api.php/provide/vod/from/dyttm3u8/at/m3u8/","searchable":0,"quickSearch":0,"changeable":1,"filterable":1,"timeout":10,"categories": ["记录片","动作片", "喜剧片", "科幻片"] },
-
 //王二小(网盘)
 { "key": "玩偶", "name": "💓玩偶┃臻彩", "type": 3, "api": "csp_AiNewWoggGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 
 { "key": "AiNewHuBan", "name": "💓虎斑┃臻彩💓", "type": 3, "api": "csp_AiNewHuBanGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 
@@ -88,16 +80,11 @@
 { "key": "DuanJuAiXingYa", "name": "🍉短剧┃星星🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiXingYaGuard", "searchable":0, "changeable": 0 }, 
 { "key": "DuanJuAiWeiGuan", "name": "🍉短剧┃小薇🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiWeiGuanGuard", "searchable":0, "changeable": 0 },
 
-{ "key": "LiveAiHuYa", "name": "🐯虎牙┃直播🐯", "type": 3, "api": "csp_LiveAiHuYaGuard", "searchable": 0, "changeable": 0 }, 
-{ "key": "LiveAiDouYu", "name": "🐳斗鱼┃直播🐳", "type": 3, "api": "csp_LiveAiDouYuGuard", "searchable": 0, "changeable": 0 }, 
-
+{ "key": "BookHongGuo", "name": "🎃小红┃听书🎃", "type": 3, "api": "csp_BookHongGuoGuard", "searchable": 1, "changeable": 0 }, 
+{ "key": "BookHeMa", "name": "🎃小马┃听书🎃", "type": 3, "api": "csp_BookHeMaGuard", "searchable": 1, "changeable": 0 },
 { "key": "BookAiYueTing", "name": "🎃悦庭┃听书🎃", "type": 3, "api": "csp_BookAiYueTingGuard", "searchable": 0, "changeable":0, "timeout": 120 }, 
 { "key": "BookAi23TingShu", "name": "🎃爱上┃听书🎃", "type": 3, "api": "csp_BookAi23TingShuGuard", "searchable": 0, "changeable":0 },
-
 { "key": "MusicAiQingTing", "name": "🎼蜻蜓┃电台🎼", "type": 3, "api": "csp_MusicAiQingTingGuard", "searchable": 0, "changeable": 0 },
-{ "key": "MusicAiKuWoa", "name": "🎼小酷┃音乐🎼", "type": 3, "api": "csp_MusicAiKuWoaGuard", "searchable":0, "changeable": 0 },
-{ "key": "MusicAiKuWo", "name": "🎼酷听┃音乐🎼", "type": 3, "api": "csp_MusicAiKuWoGuard", "searchable":0, "changeable": 0 },
-{ "key": "MusicAi163", "name": "🎼易听┃音乐🎼", "type": 3, "api": "csp_MusicAi163Guard", "searchable":0, "changeable": 0 }, 
 
 {"key":"push_agent","name":"推送","type":3,"api":"csp_PushGuard","searchable":0,"changeable":0}
 ],
@@ -105,17 +92,7 @@
 { "name": "Web聚合", "type": 3, "url": "Web" }, 
 { "name": "Json聚合", "type": 3, "url": "Demo" }, 
 { "name": "TXNP", "type": 0, "url": "https://art.txnp.cn/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "m1905","sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }
-//{ "name": "TXNP(备用)", "type": 0, "url": "https://bfq.txnp.cn/player?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } },
-//{ "name": "虾米", "type": 0, "url": "https://jx.hls.one/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "云", "type": 0, "url": "https://yparse.ik9.cc/index.php?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "m3u8TV", "type": 0, "url": "https://jx.m3u8.tv/jiexi/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "77", "type": 0, "url": "https://jx.77flv.cc/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ] } }, 
-//{ "name": "咸鱼", "type": 0, "url": "https://jx.xymp4.cc/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ] } },
-//{ "name": "SUPER", "type": 0, "url": "https://super.playr.top/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "DMFLV", "type": 0, "url": "https://jx.dmflv.cc/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "M1907", "type": 0, "url": "https://video.isyour.love/html/html2/jiexi/m1907.html?m1907jx=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "m1905", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-//{ "name": "极速解析", "type": 0, "url": "https://jx.2s0.cn/player/?url=", "ext": { "flag": [ "qq", "腾讯", "qiyi", "爱奇艺", "奇艺", "youku", "优酷", "mgtv", "芒果", "letv", "乐视", "pptv", "PPTV", "sohu", "bilibili", "哔哩哔哩", "哔哩", "iqiyi", "migu", "咪咕", "miguvideo", "cntv", "cctv", "央视", "sports", "体育", "腾讯国语", "腾讯原声", "国语回放" ], "header": { "User-Agent": "okhttp/4.1.0" } } }, 
-  ],
+],
 "proxy":["raw.githubusercontent.com","googlevideo.com","cdn.v82u1l.com","cdn.iz8qkg.com","cdn.kin6c1.com","c.biggggg.com","c.olddddd.com","haiwaikan.com","www.histar.tv","youtube.com","uhibo.com",".*boku.*",".*nivod.*",".*ulivetv.*","188766.xyz","4gtv.tv","iill.top"],
 "rules":[{"name":"proxy","hosts":["hlsztemgsplive.miguvideo.com=hlsztemgsplive.188766.xyz","cache.ott.fifalive.itv.cmvideo.cn=fifalive.188766.xyz","iptv.huuc.edu.cn=huucv6.188766.xyz","raw.githubusercontent.com","googlevideo.com","cdn.v82u1l.com","cdn.iz8qkg.com","cdn.kin6c1.com","c.biggggg.com","c.olddddd.com","haiwaikan.com","www.histar.tv","youtube.com","uhibo.com",".*boku.*",".*nivod.*",".*ulivetv.*"]},{"name":"海外看","hosts":["haiwaikan"],"regex":["10.0099","10.3333","16.0599","8.1748","12.33","10.85"]},{"name":"cl","hosts":["magnet"],"regex":["最 新","直 播","更 新"]},{"name":"火山嗅探","hosts":["huoshan.com"],"regex":["item_id="]},{"name":"抖音嗅探","hosts":["douyin.com"],"regex":["is_play_url="]},{"name":"农民嗅探","hosts":["toutiaovod.com"],"regex":["video/tos/cn"]},{"name":"新视觉嗅探","hosts":["muzhi-video.bj.bcebos.com"],"regex":["202403/"]},{"name":"七新嗅探","hosts":["api.52wyb.com"],"regex":["m3u8?pt=m3u8"]},{"name":"夜市","hosts":["yeslivetv.com"],"script":["document.getElementsByClassName('vjs-big-play-button')[0].click()"]},{"name":"毛驴","hosts":["www.maolvys.com"],"script":["document.getElementsByClassName('swal-button swal-button--confirm')[0].click()"]},{"name":"czzy","hosts":["10086.cn"],"regex":["/storageWeb/servlet/downloadServlet"]},{"name":"bdys","hosts":["bytetos.com","byteimg.com","bytednsdoc.com","pstatp.com"],"regex":["/tos-cn"],"exclude":[".m3u8"]},{"name":"bdys10","hosts":["bdys10.com"],"regex":["/obj/"],"exclude":[".m3u8"]}],
 "doh":[{"name":"Google","url":"https://dns.google/dns-query","ips":["8.8.4.4","8.8.8.8"]},{"name":"Cloudflare","url":"https://cloudflare-dns.com/dns-query","ips":["1.1.1.1","1.0.0.1","2606:4700:4700::1111","2606:4700:4700::1001"]},{"name":"AdGuard","url":"https://dns.adguard.com/dns-query","ips":["94.140.14.140","94.140.14.141"]},{"name":"DNSWatch","url":"https://resolver2.dns.watch/dns-query","ips":["84.200.69.80","84.200.70.40"]},{"name":"Quad9","url":"https://dns.quad9.net/dns-quer","ips":["9.9.9.9","149.112.112.112"]}],

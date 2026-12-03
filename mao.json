@@ -39,8 +39,8 @@
 { "key": "SportAiFeiQiu", "name": "🌐飞球┃体育🌐", "type": 3, "api": "csp_SportAiFeiQiuGuard", "searchable":0, "changeable": 0, "style": { "type": "list" } }, 
 
 //PY 
-{ "key": "py_98直播", "name": "🔥98直播(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/98直播.py","playerType": 1, "timeout": 120},
-{ "key": "py_央视节目", "name": "🔥央视节目(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/央视节目.py"},
+{ "key": "py_98直播", "name": "🔥98直播(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/98直播.py","playerType": 1,"searchable":0,"changeable": 0 "timeout": 120},
+{ "key": "py_央视节目", "name": "🔥央视节目(py)","type": 3,"api": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/py/央视节目.py","searchable":0,"changeable": 0},
 	
 //王二小(网盘)
 { "key": "玩偶", "name": "💓玩偶┃臻彩", "type": 3, "api": "csp_AiNewWoggGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 

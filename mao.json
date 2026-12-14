@@ -3,7 +3,7 @@
 "wallpaper": "https://深色壁纸.xxooo.cf/",
 
 "lives": [
-{ "name": "Kimentanm", "type": 0, "url": "https://gh-proxy.com/https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u", "playerType": 2, "ua": "AptvPlayer","epg": "https://epg.aptv.app/pp.xml.gz",  "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }, 
+{ "name": "Kimentanm", "type": 0, "url": "https://gh-proxy.com/https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u", "playerType": 2, "ua": "AptvPlayer","epg": "https://epg.aptv.app/pp.xml",  "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }, 
 { "name": "央视频(高码)", "type": 0, "url": "http://127.0.0.1:8767/all.m3u","playerType": 1,"epg": "https://epg.zsdc.eu.org/t.xml.gz", "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } },
 { "name": "广东移动", "type": 0, "url": "https://gh-proxy.com/https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/tv/广东移动.m3u","epg": "https://epg.zsdc.eu.org/t.xml.gz", "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }
 ],

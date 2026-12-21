@@ -1,11 +1,11 @@
 {
-"spider":"./wex/wex.jpg;md5;8a3dc5169479659aff3d1ed391fff549",
+"spider":"./wex/wex.jpg;md5;d972360452f7c9599f9d5a2f4fa6471f",
 "wallpaper": "https://深色壁纸.xxooo.cf/",
 
 "lives": [
-{ "name": "Kimentanm", "type": 0, "url": "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u", "playerType": 2, "ua": "AptvPlayer","epg": "https://epg.zsdc.eu.org/t.xml.gz",  "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }, 
 { "name": "央视频(高码)", "type": 0, "url": "http://127.0.0.1:8767/all.m3u","playerType": 1,"epg": "https://epg.zsdc.eu.org/t.xml.gz", "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } },
-{ "name": "广东移动", "type": 0, "url": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/tv/广东移动.m3u","epg": "https://epg.zsdc.eu.org/t.xml.gz", "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }
+{ "name": "广东移动", "type": 0, "url": "https://raw.githubusercontent.com/cyd0116/vod/refs/heads/main/tv/广东移动.m3u","epg": "https://epg.zsdc.eu.org/t.xml.gz", "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }, 
+{ "name": "Kimentanm", "type": 0, "url": "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u", "playerType": 2, "ua": "AptvPlayer","epg": "https://epg.zsdc.eu.org/t.xml.gz",  "logo": "http://127.0.0.1:9978/file/酷9/logo/{name}.png", "catchup": { "type": "append", "source": "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" } }
 ],
 
 "sites":[
@@ -20,7 +20,7 @@
 { "key": "WexAiJuZhi", "name": "💥橘汁┃秒播💥", "type": 3, "api": "csp_WexAiJuZhiGuard", "searchable": 1, "quickSearch": 1, "changeable": 1 },
 { "key": "WexAiDuBoKu", "name": "💥独播┃秒播💥", "type": 3, "api": "csp_WexAiDuBoKuGuard", "searchable": 1,"quickSearch":1, "changeable": 1 }, 
 { "key": "WexFengYe4K", "name": "💥小枫┃秒播💥", "type": 3, "api": "csp_WexFengYe4KGuard", "searchable": 1, "quickSearch":1, "changeable": 1},
-{ "key": "下饭", "name": "💥下饭┃秒播💥", "type": 3, "api": "csp_WexAiJuXiaFanGuard", "searchable": 1, "quickSearch": 1, "changeable": 0 }, 
+{ "key": "下饭", "name": "💥下饭┃秒播💥", "type": 3, "api": "csp_WexAiJuXiaFanGuard", "searchable": 1, "quickSearch": 1, "changeable": 1 }, 
 { "key": "AppV7 | 大师兄", "name": "💥师兄┃App💥", "type": 3, "api": "csp_WexAppV7Guard", "searchable": 1, "changeable": 1, "ext": { "config": "AppV7Dsx", "proxyImg": false }, "timeout": 120 }, 
 { "key": "AppV7 | 追剧达人", "name": "💥追剧┃App💥", "type": 3, "api": "csp_WexAppV7Guard", "searchable": 1, "changeable":1, "ext": { "config": "AppV7Zjdr", "proxyImg": false }, "timeout": 120 }, 
 { "key": "AppV7 | 粉猪追剧", "name": "💥粉猪┃App💥", "type": 3, "api": "csp_WexAppV7Guard", "searchable": 1, "changeable":1, "ext": { "config": "AppV7Fz", "proxyImg": false }, "timeout": 120 }, 
@@ -32,7 +32,7 @@
 { "key": "AnimeXiFan", "name": "🤡稀饭┃动漫🤡", "type": 3, "api": "csp_AnimeXiFanGuard", "searchable": 1, "changeable": 1 }, 
 { "key": "AnimeCiYuanCheng", "name": "🤡次元┃动漫🤡", "type": 3, "api": "csp_AnimeCiYuanChengGuard", "searchable": 1, "changeable": 1 },
 { "key": "AnimeAiMoDu", "name": "🤡魔都┃动漫🤡", "type": 3, "api": "csp_AnimeAiMoDuGuard", "searchable": 1,"quickSearch":1, "changeable": 1 },
-{ "key": "AnimeAiGongHeGuo", "name": "🤡共和┃动漫🤡", "type": 3, "api": "csp_AnimeAiGongHeGuoGuard", "searchable": 1, "changeable": 0 }, 
+{ "key": "AnimeAiGongHeGuo", "name": "🤡共和┃动漫🤡", "type": 3, "api": "csp_AnimeAiGongHeGuoGuard", "searchable": 1, "changeable": 1 }, 
 { "key": "MusicAiLiYuan", "name": "🎎戏曲┃秒播🎎", "type": 3, "api": "csp_MusicAiLiYuanGuard", "searchable":0,"quickSearch":0, "changeable": 0, "style": { "type": "rect", "ratio": 2 } },
 {"key":"bilibili","name":"🅱哔哩┃合集🅱","type":3,"api":"csp_BiliGuard","searchable":1,"quickSearch":1,"filterable":1, "style": {"type": "rect","ratio": 1.433},"ext":"./wex/bili001.txt"},
 { "key": "SportAiGuaZi", "name": "🌐瓜子┃体育🌐", "type": 3, "api": "csp_SportAiGuaZiGuard", "searchable": 0, "changeable": 0, "style": { "type": "list" } }, 
@@ -71,8 +71,9 @@
 { "key": "DuanJuAiXingYa", "name": "🍉短剧┃星星🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiXingYaGuard", "searchable":0, "changeable": 0 }, 
 { "key": "DuanJuAiWeiGuan", "name": "🍉短剧┃小薇🍉", "type": 3, "类型": "短剧", "api": "csp_DuanJuAiWeiGuanGuard", "searchable":0, "changeable": 0 },
 
-{ "key": "BookHongGuo", "name": "🎃小红┃听书🎃", "type": 3, "api": "csp_BookHongGuoGuard", "searchable": 1, "changeable": 0 }, 
-{ "key": "BookHeMa", "name": "🎃小马┃听书🎃", "type": 3, "api": "csp_BookHeMaGuard", "searchable": 1, "changeable": 0 },
+{ "key": "BookYunTing", "name": "🎃小云┃听书🎃", "type": 3, "api": "csp_BookYunTingGuard", "searchable": 0, "changeable": 0 },
+{ "key": "BookHongGuo", "name": "🎃小红┃听书🎃", "type": 3, "api": "csp_BookHongGuoGuard", "searchable": 0, "changeable": 0 }, 
+{ "key": "BookHeMa", "name": "🎃小马┃听书🎃", "type": 3, "api": "csp_BookHeMaGuard", "searchable": 0, "changeable": 0 },
 { "key": "BookAiYueTing", "name": "🎃悦庭┃听书🎃", "type": 3, "api": "csp_BookAiYueTingGuard", "searchable": 0, "changeable":0, "timeout": 120 }, 
 { "key": "BookAi23TingShu", "name": "🎃爱上┃听书🎃", "type": 3, "api": "csp_BookAi23TingShuGuard", "searchable": 0, "changeable":0 },
 { "key": "MusicAiQingTing", "name": "🎼蜻蜓┃电台🎼", "type": 3, "api": "csp_MusicAiQingTingGuard", "searchable": 0, "changeable": 0 },

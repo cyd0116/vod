@@ -96,6 +96,14 @@ WB_CDN_COOKIE = False
 #   会把压缩字节当 mp4 裸数据解 → 「播放地址加载失败」。置 True 可 A/B，
 #   且只补 gzip（播放器能透明解压），永远不会声明 br/zstd。
 WB_CDN_ENCODING = False
+# ★★ v9.11：走壳内置本地代理，由 py 自己向 CDN 取字节再回吐 ★★
+#   依据官方文档：/proxy?do=py → Python 蜘蛛 localProxy(param)，返回
+#   [status, ctype, body(bytes), headers]，解码 body 上限 6 MiB，需 206+Content-Range。
+#   壳只连 127.0.0.1，CDN 的 Origin/sec-fetch-* 由 py 真正送达，不依赖壳透传。
+#   WB_PROXY_ON=False 即精确回到 v9.10 直连形态，便于真机 A/B。
+WB_PROXY_ON = True
+WB_PROXY_PORT = 9978
+WB_PROXY_CHUNK = 2 * 1024 * 1024     # 每片 2 MiB < 6 MiB 上限
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -2901,11 +2909,94 @@ def _weibo_resolve(url):
 
 
 # ======================================================================
+# ★★ v9.11：本地代理取流（壳 /proxy?do=py → localProxy(param)） ★★
+# 契约来源：TVBox/FongMi 官方文档「本地代理与服务端接口」+ Pyramid 爬虫写法
+#   * playerContent 写死 http://127.0.0.1:9978/proxy?do=py&... 会被换成本机实际地址
+#   * param 是 dict；返回 [status, contentType, body, headers?]，body 可 bytes
+#   * 宿主把 Range 转发给 source，校验 206 与 Content-Range 一致，不自动切 200
+#   * 解码 body 上限 6 MiB → 必须分块
+# ======================================================================
+_WB_PROXY_KEYS = ("Range", "range", "HTTP_RANGE", "http_range", "RangeHeader")
+
+
+def _wb_proxy_b64(u):
+    """把真实直链编成 urlsafe base64，避免 & / ? 破坏本地代理 query。"""
+    try:
+        return base64.urlsafe_b64encode(str(u).encode("utf-8")).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _wb_proxy_unb64(x):
+    try:
+        x = str(x or "")
+        x += "=" * (-len(x) % 4)
+        return base64.urlsafe_b64decode(x.encode("ascii")).decode("utf-8", "ignore")
+    except Exception:
+        return ""
+
+
+def _wb_proxy_url(u, page=""):
+    """交给壳的播放地址：本地代理入口 + 真实直链 + 原始微博页(供签名失效重取)。"""
+    return ("http://127.0.0.1:%d/proxy?do=py&type=wb&u=%s&p=%s"
+            % (globals().get('WB_PROXY_PORT', 9978),
+               urllib.parse.quote(_wb_proxy_b64(u), safe=""),
+               urllib.parse.quote(_wb_proxy_b64(page), safe="")))
+
+
+def _wb_proxy_range(param):
+    """从宿主转发的 param 里找 Range（多种键名自适应）。"""
+    p = param if isinstance(param, dict) else {}
+    for k in _WB_PROXY_KEYS:
+        v = p.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    hd = p.get("headers") or p.get("header") or {}
+    if isinstance(hd, dict):
+        for k, v in hd.items():
+            if str(k).lower() == "range" and isinstance(v, str):
+                return v.strip()
+    return ""
+
+
+def _wb_proxy_fetch(u, a, b):
+    """py 自己向 CDN 发请求，带 HAR 真头 + Range，返回 (bytes, Content-Range)。
+
+    上游 206 → 直接用其 Content-Range 的总长；
+    上游 200（忽略 Range）→ 自己切片（宿主不会替我们切），并造出 Content-Range。
+    """
+    chunk = int(globals().get('WB_PROXY_CHUNK', 2 * 1024 * 1024))
+    h = dict(_WB_CDN_HEADERS)              # 15 项 HAR 真值
+    h.pop("Accept-Encoding", None)          # 不声明 br/zstd
+    h["Range"] = "bytes=%d-%d" % (a, b)
+    req = urllib.request.Request(u, headers=h)
+    op = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=_ctx))
+    with op.open(req, timeout=12) as r:
+        cr = str(r.headers.get("Content-Range") or "")
+        cl = str(r.headers.get("Content-Length") or "")
+        if r.status == 206 and cr:
+            data = r.read(chunk + 1)
+            m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", cr)
+            if m:
+                ua, total = int(m.group(1)), m.group(3)
+            else:
+                ua, total = a, (cl or "*")
+            return data, "bytes %d-%d/%s" % (ua, ua + len(data) - 1, total)
+        # 200：上游忽略 Range，只读需要的部分并自己切片
+        raw = r.read(a + chunk)
+        part = raw[a:b + 1]          # ★ 严格按宿主请求的 [a,b] 切，不切满整块
+        total = cl or (str(len(raw)) if len(raw) < a + chunk else "*")
+        return part, "bytes %d-%d/%s" % (a, a + len(part) - 1, total)
+
+
+# ======================================================================
 # Spider —— hipy 标准骨架
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.10（CDN 头摘内容编码）"
+    VERSION = "98直播吧 v9.11（本地代理回吐）"
 
     def getName(self):
         return "98直播吧"
@@ -3660,6 +3751,11 @@ class Spider(Spider):
             if _is_weibo(target):
                 best, sc = _weibo_resolve(target)
                 if best:
+                    if globals().get('WB_PROXY_ON', True):
+                        # ★ v9.11：壳只连 127.0.0.1，CDN 由 py 带 HAR 真头取字节回吐
+                        return {"parse": 0, "playUrl": "",
+                                "url": _wb_proxy_url(best, target),
+                                "jx": 0, "header": {}, "format": 'video/mp4'}
                     return {"parse": 0, "playUrl": "", "url": best,
                             "jx": 0, "header": self._wb_cdn_headers(headers),
                             "format": 'video/mp4'}
@@ -3705,4 +3801,36 @@ class Spider(Spider):
 
     # ------------------------------------------------------------------
     def localProxy(self, param):
-        return [200, "video/MP2T", ""]
+        """★ v9.11：壳 /proxy?do=py&type=wb 的回吐实现。
+
+        只处理本站点明确授权的微博 CDN 目标，不做开放代理。
+        返回 [206, "video/mp4", bytes, {"Content-Range": ...}]，
+        Content-Range 与 body 长度严格一致（宿主会校验）。
+        """
+        try:
+            p = param if isinstance(param, dict) else {}
+            if str(p.get("type") or "") != "wb":
+                return [200, "video/MP2T", ""]
+            u = _wb_proxy_unb64(p.get("u"))
+            if not u.startswith("https://") or "video.weibocdn.com" not in u:
+                return [403, "text/plain", "forbidden"]
+            rng = _wb_proxy_range(p)
+            m = re.search(r"bytes=(\d+)-(\d*)", rng or "")
+            chunk = int(globals().get('WB_PROXY_CHUNK', 2 * 1024 * 1024))
+            a = int(m.group(1)) if m else 0
+            b = int(m.group(2)) if (m and m.group(2)) else a + chunk - 1
+            b = min(b, a + chunk - 1)
+            body, cr = _wb_proxy_fetch(u, a, b)
+            if not body:
+                # 签名过期/上游失败：用原始微博页重取一次直链，受控重试 1 次
+                page = _wb_proxy_unb64(p.get("p"))
+                if page.startswith("https://weibo.com/"):
+                    fresh, _sc = _weibo_resolve(page)
+                    if fresh:
+                        body, cr = _wb_proxy_fetch(fresh, a, b)
+                if not body:
+                    return [502, "text/plain", "upstream failed"]
+            return [206, "video/mp4", body,
+                    {"Content-Range": cr, "Accept-Ranges": "bytes"}]
+        except Exception:
+            return [502, "text/plain", "proxy error"]

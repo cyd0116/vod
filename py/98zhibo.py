@@ -82,6 +82,11 @@ from datetime import date, timedelta
 #   自动换 → 自动重试；平时后台静默比对，源一换就跟上，不必等撞墙。
 #   也可填下面 WB_COOKIE_URL（优先级低于 ext），不改 py 也行。
 WB_COOKIE_URL = ""
+# ★ v9.8：微博 CDN 直链请求头加固（只影响「交出直链」那一步，取流逻辑不变）
+#   True = UA 对齐成功取流的桌面 Chrome、补登录态与浏览器常规头。
+#   两个都改 False 即回到 v9.7 形态，便于真机 A/B 定位。
+WB_CDN_BROWSER_UA = True
+WB_CDN_COOKIE = True
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -2287,9 +2292,16 @@ def _ck_extract(text):
     except Exception:
         pass
     # 兜底：文本里出现 SUB=...; 开头的一段（到换行/引号/大括号为止）
+    # ★ v9.7 收紧：必须带第二个已知 cookie 名或真实 SUB 形态，
+    #   否则 403 页/代理错误页里的长串会被误当成登录态。
     m = re.search(r'(SUB=[^"\'\n\r\}\]]{60,3000})', t, re.I)
-    if m and _ck_valid(m.group(1)):
-        return m.group(1).strip()
+    if m:
+        cand = m.group(1).strip()
+        if _ck_valid(cand) and (
+            re.search(r';\s*(?:SUBP|WBPSESS|XSRF-TOKEN|PC_TOKEN|ULV|UOR|SUB)\s*=',
+                      cand, re.I)
+            or re.search(r'SUB=_2Ak', cand, re.I)):
+            return cand
     return ""
 
 
@@ -2311,6 +2323,40 @@ def _ck_cache_write(ck):
         return False        # 壳不允许写文件 → 退化为纯内存，不影响功能
 
 
+
+# ----------------------------------------------------------------------
+# ★★ v9.7：登录态真实探测（外部来源 Cookie 替换前的闸门）
+#
+#   真测：有效 Cookie → ajax show 返回 15263B 且含 "idstr"/"playback_list"
+#         无效/空 Cookie → 78B，无 idstr、无 playback_list
+#   只用一个稳定的公开单条 show 端点，3 秒超时，不带任何状态副作用。
+# ----------------------------------------------------------------------
+_CK_PROBE_MID = "5378156607570139"
+
+
+def _ck_probe(ck):
+    """用给定 Cookie 真实请求一次 show 端点，确认它是不是可用登录态。"""
+    if not _ck_valid(ck):
+        return False
+    u = "https://weibo.com/ajax/statuses/show?id=%s&locale=zh-CN" % _CK_PROBE_MID
+    h = {"User-Agent": _WB_UA, "Accept": "application/json, text/plain, */*",
+         "Referer": "https://weibo.com/",
+         "X-Requested-With": "XMLHttpRequest", "Cookie": ck}
+    try:
+        req = urllib.request.Request(u, headers=h)
+        op = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=_ctx))
+        with op.open(req, timeout=3) as r:
+            raw = r.read()
+            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+        t = raw.decode("utf-8", "ignore")
+        return '"idstr"' in t and len(t) > 1000
+    except Exception:
+        return False
+
+
 def _ck_cache_write_async(ck):
     """持久化放后台线程：实测同步写文件约 0.10s，会拖慢 init，必须异步。"""
     try:
@@ -2319,13 +2365,18 @@ def _ck_cache_write_async(ck):
         pass
 
 
-def _set_wb_cookie(ck, src="", cache=True):
-    """运行时热更新登录态：纯内存 + 异步持久化，绝不阻塞启动/播放。"""
+def _set_wb_cookie(ck, src="", cache=True, verify=False):
+    """运行时热更新登录态：纯内存 + 异步持久化，绝不阻塞启动/播放。
+
+    ★ v9.7：verify=True 时（外部来源）先真实探测，避免把有效登录态换成垃圾。
+    """
     ck = str(ck or "").strip()
     if not _ck_valid(ck):
         return False
     if ck == _G["wb_cookie"]:
         return False        # 与当前相同，不算「刷新成功」，避免无谓重试
+    if verify and not _ck_probe(ck):
+        return False
     _G["wb_cookie"] = ck
     _G["wb_cookie_src"] = src
     _G["wb_expired"] = False
@@ -2441,8 +2492,7 @@ def _ck_poll_async():
         def job():
             try:
                 c, u = _ck_pull_urls(urls, _G["wb_cookie"] or WB_COOKIE)
-                if c:
-                    _set_wb_cookie(c, "url")
+                if c and _set_wb_cookie(c, "url", verify=True):
                     _G["wb_log"].append("后台静默更新 Cookie（源 %s）" % u[:80])
             except Exception:
                 pass
@@ -2465,16 +2515,16 @@ def _refresh_cookie(force=False):
         cur = _G["wb_cookie"] or WB_COOKIE
         # ① 订阅 ext（init 已存下，零网络）
         c = _ck_extract(_G["ext_cookie"])
-        if c and c != cur and _set_wb_cookie(c, "ext"):
+        if c and c != cur and _set_wb_cookie(c, "ext", verify=True):
             return True
         # ② Cookie 源 URL（订阅 ext 优先，顶部常量兜底；逐个试，自动换下一个）
         urls = _G["cookie_urls"] or _ck_urls_from_extend("")
         c, _u = _ck_pull_urls(urls, cur)
-        if c and _set_wb_cookie(c, "url"):
+        if c and _set_wb_cookie(c, "url", verify=True):
             return True
         # ③ 本地缓存（跨重启）
         c = _ck_cache_read()
-        if c and c != cur and _set_wb_cookie(c, "cache", cache=False):
+        if c and c != cur and _set_wb_cookie(c, "cache", cache=False, verify=True):
             return True
         return False
     finally:
@@ -2799,6 +2849,17 @@ def _weibo_resolve(url):
         if b2:
             _ck_poll_async()
         return b2, s2
+    # ★ v9.7：运行时 Cookie 来自外部且已失效 → 自动回退内置兜底并重试。
+    #   这样即使第三方代理返回过异常内容，也只需一次播放即自愈。
+    cur = _G["wb_cookie"]
+    if cur and cur != WB_COOKIE and not _ck_probe(cur):
+        if _ck_probe(WB_COOKIE):
+            _set_wb_cookie(WB_COOKIE, "builtin", cache=False)
+            b3, s3 = _weibo_resolve_once(url)
+            _G["wb_log"].append("★ 外部 Cookie 失效 → 已回退内置兜底")
+            if b3:
+                _ck_poll_async()
+            return b3, s3
     _G["wb_log"].append(
         "无可用新 Cookie：在订阅 ext 放 wb_cookie_url 或 wb_cookie 即可，无需改 py")
     return "", 0
@@ -2809,7 +2870,7 @@ def _weibo_resolve(url):
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.6（Cookie 源自动拉）"
+    VERSION = "98直播吧 v9.8（CDN 请求头对齐）"
 
     def getName(self):
         return "98直播吧"
@@ -3490,6 +3551,31 @@ class Spider(Spider):
         return result
 
     # ------------------------------------------------------------------
+
+
+    @staticmethod
+    def _wb_cdn_headers(headers):
+        """★ v9.8：把交给壳的 header 对齐成「成功取流时的浏览器形态」。
+
+        真测依据：取流用 _WB_UA（桌面 Chrome）+ 登录 Cookie 成功；
+        CDN 直链交给壳时原本却是 _UA（安卓壳 UA）且无登录态。
+        """
+        try:
+            h = dict(headers)
+            h['Referer'] = 'https://weibo.com/'
+            if globals().get('WB_CDN_BROWSER_UA', True):
+                h['User-Agent'] = _WB_UA
+                h['Accept'] = '*/*'
+                h['Accept-Language'] = 'zh-CN,zh;q=0.9'
+                h['Origin'] = 'https://weibo.com'
+            if globals().get('WB_CDN_COOKIE', True):
+                ck = _wb_cookie()
+                if ck:
+                    h['Cookie'] = ck
+            return h
+        except Exception:
+            return headers
+
     def playerContent(self, flag, id, vipFlags):
         """★ 官方视频(腾讯国语/腾讯原声等)：最优先、py 零动作。
            官方页不能直连 → 不试直连、不取流、不探测，原样极简交壳
@@ -3529,9 +3615,9 @@ class Spider(Spider):
             if _is_weibo(target):
                 best, sc = _weibo_resolve(target)
                 if best:
-                    headers['Referer'] = 'https://weibo.com/'
                     return {"parse": 0, "playUrl": "", "url": best,
-                            "jx": 0, "header": headers, "format": 'video/mp4'}
+                            "jx": 0, "header": self._wb_cdn_headers(headers),
+                            "format": 'video/mp4'}
                 return _fallback_parse(
                     target,
                     "微博直链未取到（" + "；".join(_G["wb_log"][-3:]) + "）",

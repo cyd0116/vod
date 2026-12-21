@@ -82,11 +82,16 @@ from datetime import date, timedelta
 #   自动换 → 自动重试；平时后台静默比对，源一换就跟上，不必等撞墙。
 #   也可填下面 WB_COOKIE_URL（优先级低于 ext），不改 py 也行。
 WB_COOKIE_URL = ""
-# ★ v9.8：微博 CDN 直链请求头加固（只影响「交出直链」那一步，取流逻辑不变）
-#   True = UA 对齐成功取流的桌面 Chrome、补登录态与浏览器常规头。
-#   两个都改 False 即回到 v9.7 形态，便于真机 A/B 定位。
+# ★ v9.9：微博 CDN 直链请求头 = 官网播放器真实请求头模板（HAR 实证）
+#   依据 weibo.com.har entries[0]：podcast.video.weibocdn.com 的 fetch 请求
+#   带 origin=https://weibo.com + 全套 sec-ch-ua / sec-fetch-*，cookies=[]。
+#   CDN 走 ssig/Expires/KID 签名 + ACAO 精确单源，不认微博登录 Cookie。
+#   WB_CDN_STRICT  = 用完整 HAR 模板（推荐）
+#   WB_CDN_COOKIE  = 默认 False（HAR 无 Cookie；置 True 可 A/B）
+#   两个都改 False 即回到 v9.7 形态，便于真机定位。
 WB_CDN_BROWSER_UA = True
-WB_CDN_COOKIE = True
+WB_CDN_STRICT = True
+WB_CDN_COOKIE = False
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -385,6 +390,30 @@ _UA = ("Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 _WB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
           "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+# ★★ v9.9：官网播放器对 *.video.weibocdn.com 的真实请求头模板 ★★
+# 逐字段抄自 weibo.com.har entries[0].request.headers（去掉 HTTP/2 伪首部，共 15 项）。
+# 响应 access-control-allow-origin 是精确的 https://weibo.com，不是 *；
+# 所以 Origin / Referer / sec-fetch-site 必须齐全，且 cookies 为空。
+_WB_CDN_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"),
+    "Accept": "*/*",
+    "Accept-Encoding": "gzip, deflate, br, zstd",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
+    "Priority": "u=1, i",
+    "Origin": "https://weibo.com",
+    "Referer": "https://weibo.com/",
+    "Sec-Ch-Ua": '"Microsoft Edge";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "cross-site",
+}
 
 _HREF_RE = re.compile(
     r'<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))[^>]*>([\s\S]*?)</a>', re.I)
@@ -2870,7 +2899,7 @@ def _weibo_resolve(url):
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.8（CDN 请求头对齐）"
+    VERSION = "98直播吧 v9.9（CDN 头对齐 HAR 模板）"
 
     def getName(self):
         return "98直播吧"
@@ -3555,23 +3584,28 @@ class Spider(Spider):
 
     @staticmethod
     def _wb_cdn_headers(headers):
-        """★ v9.8：把交给壳的 header 对齐成「成功取流时的浏览器形态」。
+        """★ v9.9：逐字段复刻官网播放器对 CDN 的真实请求头（HAR 实证）。
 
-        真测依据：取流用 _WB_UA（桌面 Chrome）+ 登录 Cookie 成功；
-        CDN 直链交给壳时原本却是 _UA（安卓壳 UA）且无登录态。
+        weibo.com.har entries[0]：podcast.video.weibocdn.com 的 fetch
+        带完整 sec-ch-ua / sec-fetch-*、Origin=https://weibo.com、
+        cookies=[]；响应 ACAO 是精确单源 + x-oss-cdn-auth: success。
+        所以 CDN 靠 ssig/Expires/KID 签名与 Origin 校验，不带登录态。
         """
         try:
             h = dict(headers)
-            h['Referer'] = 'https://weibo.com/'
-            if globals().get('WB_CDN_BROWSER_UA', True):
+            if globals().get('WB_CDN_STRICT', True):
+                h.update(_WB_CDN_HEADERS)          # 15 个字段一次对齐
+            elif globals().get('WB_CDN_BROWSER_UA', True):
                 h['User-Agent'] = _WB_UA
-                h['Accept'] = '*/*'
-                h['Accept-Language'] = 'zh-CN,zh;q=0.9'
+                h['Referer'] = 'https://weibo.com/'
                 h['Origin'] = 'https://weibo.com'
-            if globals().get('WB_CDN_COOKIE', True):
+                h['Accept'] = '*/*'
+            if globals().get('WB_CDN_COOKIE', False):
                 ck = _wb_cookie()
                 if ck:
                     h['Cookie'] = ck
+            else:
+                h.pop('Cookie', None)              # HAR: cookies=[]
             return h
         except Exception:
             return headers

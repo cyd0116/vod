@@ -75,7 +75,14 @@ from datetime import date, timedelta
 # ★★ 微博分节录像若仍不能播，只改这一行 ★★
 # 浏览器打开那条微博(能播就行) → F12 → Network → 点任意 weibo.com 请求
 # → Headers → 复制整串 Cookie → 粘进下面两个引号之间 → 保存 → 重启 OK影视
-WB_COOKIE = ""
+# ★ v9.6：这一行只是「初始兜底」。过期全自动，配置一次即可：
+#   在自己订阅 JSON 的 ext 里放 {"wb_cookie_url":"https://你的静态页/wb.txt"}
+#   （也认 cookie_url / wb_cookie_urls 列表）。该 txt 里放整串 Cookie，
+#   或 {"wb_cookie":"整串Cookie"}。壳拉订阅 → py 记住源 → 过期自动拉 →
+#   自动换 → 自动重试；平时后台静默比对，源一换就跟上，不必等撞墙。
+#   也可填下面 WB_COOKIE_URL（优先级低于 ext），不改 py 也行。
+WB_COOKIE_URL = ""
+WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
 # ★ 解析兜底配置（只在 py 自己取不到直链时才触发，不影响现有播放）
@@ -458,7 +465,15 @@ _G = {"home": None, "learned": False, "cat_url": {},
       "ep_learn": [],         # ★ 运行时从响应学到的接口端点
       "id_learn": [],         # ★ 运行时学到的视频 ID
       "group_class": {},      # ★ 分组名 → 归类（学一次，全进程复用）
-      "id_kv": []}            # ★ v9.3 学到的 (参数名, 值)，播放器层参数用
+      "id_kv": [],            # ★ v9.3 学到的 (参数名, 值)，播放器层参数用
+      "wb_cookie": "",        # ★ v9.5 运行时生效的登录态（热更新）
+      "wb_cookie_src": "",    # 来源：ext / url / cache / 内置
+      "ext_cookie": "",       # init 从订阅 ext 存下的 Cookie
+      "wb_expired": False,    # 本次请求是否撞到登录墙
+      "wb_ck_lock": threading.Lock(),
+      "cookie_urls": [],          # ★ v9.6 订阅 ext 配的 Cookie 源 URL
+      "ck_poll_last": 0.0,        # 后台静默轮询节流
+      "ck_poll_on": False}
 
 
 # 预热完成事件放模块级（不放 _G，_G 保持全可序列化）；daemon 线程只启一次。
@@ -1348,10 +1363,31 @@ _QUALITY_HINT = re.compile(
     r'quality|definition|bitrate|label|清晰度', re.I)
 
 
+_DEMO_MEDIA = re.compile(
+    r'weibo_login|login_anim|loading_anim|placeholder|/mintra/|a\.sinaimg\.cn',
+    re.I)
+
+
+def _id_like(v):
+    """像真实 ID 吗：排除 meta 标签的 dns-prefetch / viewport / module 等词。
+
+    保留三类：≥10 位纯数字（mid/时间戳）、≥16 位十六进制、字母数字混合
+    且≥8 位（bid 形态如 RwNd2vLl1）。prefix:token 形态由 _OID_ANY 单独学。
+    """
+    v = str(v or "")
+    if v.isdigit() and len(v) >= 10:
+        return True
+    if re.fullmatch(r'[0-9a-fA-F]{16,}', v):
+        return True
+    if re.fullmatch(r'(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{8,}', v):
+        return True
+    return False
+
+
 def _stream_like(u):
     """像媒体流地址吗：扩展名或路径特征，且不是明显静态资源。"""
     s = str(u or "")
-    if _NOT_STREAM.search(s):
+    if _NOT_STREAM.search(s) or _DEMO_MEDIA.search(s):
         return False
     if _stream_ok(s):
         return True
@@ -1417,6 +1453,9 @@ def _learn_sources(body, base=""):
                 eps.append(u)
         for m in _ID_FIELD.finditer(_unesc(str(body or "")[:200000])):
             k, v = str(m.group(1)).lower(), m.group(2)
+            # ★ v9.4：只学「值像 ID」的项，meta 标签名不再占满 16 个配额
+            if not _id_like(v):
+                continue
             if v not in ids:
                 ids.append(v)
             if (k, v) not in kvs:
@@ -1487,8 +1526,7 @@ def _page_variants(url, ids, kv, cap=4):
         q = urllib.parse.urlsplit(url)
         pairs = urllib.parse.parse_qsl(q.query, keep_blank_values=False)
         existing = set(str(k).lower() for k, _ in pairs)
-        vals = [str(x) for x in (ids or [])
-                if str(x).isdigit() and len(str(x)) >= 10][:2]
+        vals = [str(x) for x in (ids or []) if _id_like(x)][:2]
         if not vals:
             return out
         names = []
@@ -2188,6 +2226,271 @@ def _weibo_ids(url):
     return _bid_to_mid(bid), bid
 
 
+
+# ======================================================================
+# ★★ v9.5 Cookie 热更新 / 过期自愈
+#
+#   实测结论：微博首页、正文页、ajax/statuses/show 均不下发 Set-Cookie
+#   （4 个端点 0 条），不存在「访问即续期」；passport 续期端点在策略层
+#   不可达。所以 Cookie 彻底过期后，py 无法凭空生成登录态，必须有一个
+#   可更新的外部来源。这里把来源收敛为三处，全部运行时生效：
+#     ① 订阅 ext（壳会重新拉订阅，优先级最高，天然贴合 GitHub Pages 托管）
+#     ② WB_COOKIE_URL（可选静态 txt/json）
+#     ③ 本地缓存文件（跨重启，写不了就退化内存）
+#   内置 WB_COOKIE 只作初始兜底。
+# ======================================================================
+_CK_CACHE = ".zb_wb_cookie"
+_CK_KEY = re.compile(r'\b(?:SUB|SUBP|WBPSESS|PC_TOKEN|XSRF-TOKEN)\s*=', re.I)
+_CK_AUTH_FAIL = re.compile(r'"ok"\s*:\s*-?100|login\.php|visitor/visitor|'
+                           r'passport\.weibo\.com/visitor', re.I)
+
+
+def _ck_valid(ck):
+    """像微博登录态吗：至少要有 SUB 或 SUBP，且长度合理。"""
+    ck = str(ck or "").strip().strip('"').strip("'")
+    if not (60 <= len(ck) <= 8000):
+        return False
+    return bool(re.search(r'\b(?:SUB|SUBP)\s*=', ck, re.I))
+
+
+def _ck_extract(text):
+    """从纯文本 / JSON / 整段订阅里抠出 Cookie 串。"""
+    t = _unesc(str(text or "")).strip()
+    if not t:
+        return ""
+    if _ck_valid(t) and t.lstrip().startswith(("SUB=", "SUBP=", "WBPSESS=")):
+        return t.strip().strip('"')
+    try:
+        obj = json.loads(t)
+        if isinstance(obj, dict):
+            for k in ("wb_cookie", "weibo_cookie", "cookie", "Cookie",
+                      "wb_cookie_str", "SUB"):
+                v = obj.get(k)
+                if isinstance(v, str) and _ck_valid(v):
+                    return v.strip()
+            # 整段订阅：ext / sites[].ext 里也可能带
+            for k in ("ext", "config", "data"):
+                sub = obj.get(k)
+                if isinstance(sub, (dict, str)):
+                    r = _ck_extract(json.dumps(sub, ensure_ascii=False)
+                                    if isinstance(sub, dict) else sub)
+                    if r:
+                        return r
+            sites = obj.get("sites") or obj.get("list") or []
+            if isinstance(sites, list):
+                for it in sites[:40]:
+                    if isinstance(it, dict):
+                        r = _ck_extract(json.dumps(it.get("ext") or {},
+                                                   ensure_ascii=False))
+                        if r:
+                            return r
+    except Exception:
+        pass
+    # 兜底：文本里出现 SUB=...; 开头的一段（到换行/引号/大括号为止）
+    m = re.search(r'(SUB=[^"\'\n\r\}\]]{60,3000})', t, re.I)
+    if m and _ck_valid(m.group(1)):
+        return m.group(1).strip()
+    return ""
+
+
+def _ck_cache_read():
+    try:
+        with open(_CK_CACHE, "r", encoding="utf-8") as f:
+            ck = _ck_extract(f.read())
+        return ck if _ck_valid(ck) else ""
+    except Exception:
+        return ""
+
+
+def _ck_cache_write(ck):
+    try:
+        with open(_CK_CACHE, "w", encoding="utf-8") as f:
+            f.write(ck)
+        return True
+    except Exception:
+        return False        # 壳不允许写文件 → 退化为纯内存，不影响功能
+
+
+def _ck_cache_write_async(ck):
+    """持久化放后台线程：实测同步写文件约 0.10s，会拖慢 init，必须异步。"""
+    try:
+        threading.Thread(target=_ck_cache_write, args=(ck,), daemon=True).start()
+    except Exception:
+        pass
+
+
+def _set_wb_cookie(ck, src="", cache=True):
+    """运行时热更新登录态：纯内存 + 异步持久化，绝不阻塞启动/播放。"""
+    ck = str(ck or "").strip()
+    if not _ck_valid(ck):
+        return False
+    if ck == _G["wb_cookie"]:
+        return False        # 与当前相同，不算「刷新成功」，避免无谓重试
+    _G["wb_cookie"] = ck
+    _G["wb_cookie_src"] = src
+    _G["wb_expired"] = False
+    if cache:
+        _ck_cache_write_async(ck)
+    return True
+
+
+def _ck_from_extend(extend):
+    """init 时从订阅 ext 抠 Cookie：dict 键 / 整段文本都认。"""
+    if not extend:
+        return ""
+    if isinstance(extend, dict):
+        try:
+            return _ck_extract(json.dumps(extend, ensure_ascii=False))
+        except Exception:
+            return ""
+    return _ck_extract(extend)
+
+
+
+# ----------------------------------------------------------------------
+# ★★ v9.6：Cookie 源 URL（订阅 ext 配置一次，之后全自动）
+# ----------------------------------------------------------------------
+_CK_URL_KEYS = ("wb_cookie_url", "cookie_url", "wb_cookie_urls",
+                "cookie_urls", "wb_cookie_src", "cookie_source")
+_CK_POLL_GAP = 6 * 3600           # 后台静默轮询节流：6 小时
+
+
+def _ck_urls_from_extend(extend):
+    """从订阅 ext 抠 Cookie 源 URL。返回去重后的 http(s) 列表（最多 4 条）。
+
+    认 dict 键、JSON 文本、整段订阅文本的 ext 节点；值可为字符串或列表。
+    """
+    out = []
+
+    def take(v):
+        if isinstance(v, str) and v.strip().startswith("http"):
+            u = v.strip().rstrip("\"'")
+            if u not in out:
+                out.append(u)
+        elif isinstance(v, list):
+            for x in v[:8]:
+                take(x)
+
+    def walk(obj, depth=0):
+        if depth > 3 or len(out) >= 4:
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower() in _CK_URL_KEYS:
+                    take(v)
+            for k in ("ext", "config", "data"):
+                if isinstance(obj.get(k), (dict, str, list)):
+                    walk(obj[k], depth + 1)
+            sites = obj.get("sites") or obj.get("list") or []
+            if isinstance(sites, list):
+                for it in sites[:40]:
+                    if isinstance(it, dict):
+                        walk(it, depth + 1)
+        elif isinstance(obj, list):
+            for it in obj[:40]:
+                walk(it, depth + 1)
+        elif isinstance(obj, str):
+            t = obj.strip()
+            if t.startswith("{"):
+                try:
+                    walk(json.loads(t), depth + 1)
+                except Exception:
+                    pass
+
+    if extend:
+        walk(extend)
+    base = (globals().get("WB_COOKIE_URL") or "").strip()
+    if base.startswith("http") and base not in out:
+        out.append(base)
+    return out[:4]
+
+
+def _ck_pull_urls(urls, current):
+    """按 URL 列表逐个拉（每个 3 秒超时），返回第一份合法且不同的 Cookie。"""
+    for u in urls[:4]:
+        if not isinstance(u, str) or not u.startswith("http"):
+            continue
+        try:
+            body = _fetch(u, timeout=3)[0]
+            c = _ck_extract(body)
+            if c and c != current and _ck_valid(c):
+                return c, u
+        except Exception:
+            continue
+    return "", ""
+
+
+def _ck_poll_async():
+    """后台静默跟上：源里换了新 Cookie 就替换，不等撞墙。
+
+    只在点播放且取流成功后调用；起一个 daemon 线程，主线程零网络、零等待。
+    节流 6 小时，带运行标志防重入。
+    """
+    try:
+        if _G["ck_poll_on"]:
+            return
+        now = time.time()
+        if now - (_G["ck_poll_last"] or 0) < _CK_POLL_GAP:
+            return
+        urls = _G["cookie_urls"] or _ck_urls_from_extend("")
+        if not urls:
+            return
+        _G["ck_poll_on"] = True
+        _G["ck_poll_last"] = now
+
+        def job():
+            try:
+                c, u = _ck_pull_urls(urls, _G["wb_cookie"] or WB_COOKIE)
+                if c:
+                    _set_wb_cookie(c, "url")
+                    _G["wb_log"].append("后台静默更新 Cookie（源 %s）" % u[:80])
+            except Exception:
+                pass
+            finally:
+                _G["ck_poll_on"] = False
+
+        threading.Thread(target=job, daemon=True).start()
+    except Exception:
+        _G["ck_poll_on"] = False
+
+
+def _refresh_cookie(force=False):
+    """过期自愈：按 ext → URL → 缓存 的顺序找一份新的登录态。
+
+    只做有限次网络（URL 一次、3 秒超时），带锁；返回是否换到了新 Cookie。
+    """
+    if not _G["wb_ck_lock"].acquire(False):
+        return False
+    try:
+        cur = _G["wb_cookie"] or WB_COOKIE
+        # ① 订阅 ext（init 已存下，零网络）
+        c = _ck_extract(_G["ext_cookie"])
+        if c and c != cur and _set_wb_cookie(c, "ext"):
+            return True
+        # ② Cookie 源 URL（订阅 ext 优先，顶部常量兜底；逐个试，自动换下一个）
+        urls = _G["cookie_urls"] or _ck_urls_from_extend("")
+        c, _u = _ck_pull_urls(urls, cur)
+        if c and _set_wb_cookie(c, "url"):
+            return True
+        # ③ 本地缓存（跨重启）
+        c = _ck_cache_read()
+        if c and c != cur and _set_wb_cookie(c, "cache", cache=False):
+            return True
+        return False
+    finally:
+        _G["wb_ck_lock"].release()
+
+
+def _wb_cookie():
+    """当前生效的登录态：运行时热更新 > 内置 > 游客会话。"""
+    return _G["wb_cookie"] or WB_COOKIE or _G["wb_visitor"]
+
+
+def _ck_mark(body):
+    """响应是否撞到登录墙。"""
+    return bool(_CK_AUTH_FAIL.search(str(body or "")[:600]))
+
+
 def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
     h = {"User-Agent": _WB_UA, "Accept-Language": "zh-CN,zh;q=0.9",
          "Accept": ("application/json, text/plain, */*" if ajax
@@ -2198,7 +2501,7 @@ def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
     if data is not None:
         h["Origin"] = "https://weibo.com"
         h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-    ck = WB_COOKIE or _G["wb_visitor"]
+    ck = _wb_cookie()
     if ck:
         h["Cookie"] = ck
         if ajax:
@@ -2215,13 +2518,20 @@ def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
             raw = r.read()
             if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
                 raw = gzip.decompress(raw)
-            return raw.decode("utf-8", "ignore")
+            txt = raw.decode("utf-8", "ignore")
+            if _ck_mark(txt):
+                _G["wb_expired"] = True
+            return txt
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            _G["wb_expired"] = True
+        return ""
     except Exception:
         return ""
 
 
 def _wb_visitor():
-    if WB_COOKIE or _G["wb_visitor"]:
+    if _wb_cookie():
         return
     try:
         fp = urllib.parse.quote(json.dumps(
@@ -2321,7 +2631,10 @@ def _weibo_pick(body):
             if u:
                 out.append((_qscore(key, key, u), key, u))
     for m in _MEDIA_RE.finditer(s):
-        out.append((_qscore("", "", m.group(0)), "", m.group(0)))
+        u = m.group(0)
+        # ★ v9.4：快路径同样排除登录动画等演示视频
+        if _stream_like(u):
+            out.append((_qscore("", "", u), "", u))
     seen, res = set(), []
     for sc, lab, u in sorted(out, key=lambda x: -x[0]):
         if u and u not in seen:
@@ -2330,14 +2643,16 @@ def _weibo_pick(body):
     return res
 
 
-def _weibo_resolve(url):
+def _weibo_resolve_once(url):
     """返回 (最优直链, 清晰度分)。日志写 _G['wb_log'] 留内存备查。"""
     log = _G["wb_log"]
     log[:] = []
     mid, bid = _weibo_ids(url)
     log.append("bid=%s mid=%s" % (bid, mid or "?"))
-    if WB_COOKIE:
-        log.append("Cookie: 文件顶部 WB_COOKIE 已填")
+    if _G["wb_cookie"]:
+        log.append("Cookie: 热更新生效（来源 %s）" % (_G["wb_cookie_src"] or "运行时"))
+    elif WB_COOKIE:
+        log.append("Cookie: 文件顶部内置兜底")
     elif _G["wb_visitor"]:
         log.append("Cookie: 已缓存游客会话")
     else:
@@ -2458,8 +2773,35 @@ def _weibo_resolve(url):
         except Exception as e:
             log.append("%-13s 异常 %s" % (name, str(e)[:40]))
     if not best:
-        log.append("结论: 未取到直链，请填 WB_COOKIE 后重启")
+        log.append("结论: 未取到直链" + ("（登录态失效，触发自愈）"
+                                        if _G["wb_expired"] else ""))
     return best, sc
+
+
+def _weibo_resolve(url):
+    """★ v9.5：撞到登录墙时自动刷新一次 Cookie 并重试，用户无感。
+
+    只重试一次；刷新不到新 Cookie 就如实返回空，不再堆逻辑。
+    """
+    best, sc = _weibo_resolve_once(url)
+    if best:
+        # 成功也不闲着：后台静默比对源，源一换就跟上，下次不必撞墙
+        _ck_poll_async()
+        return best, sc
+    if not _G["wb_expired"]:
+        return best, sc
+    _G["wb_log"].append("Cookie 已过期 → 尝试热更新")
+    if _refresh_cookie(force=True):
+        src = _G["wb_cookie_src"]
+        b2, s2 = _weibo_resolve_once(url)
+        # ★ 必须放在重试之后：_weibo_resolve_once 开头会清 wb_log
+        _G["wb_log"].append("★ 换到新 Cookie（来源 %s）→ 已重试取流" % src)
+        if b2:
+            _ck_poll_async()
+        return b2, s2
+    _G["wb_log"].append(
+        "无可用新 Cookie：在订阅 ext 放 wb_cookie_url 或 wb_cookie 即可，无需改 py")
+    return "", 0
 
 
 # ======================================================================
@@ -2467,13 +2809,26 @@ def _weibo_resolve(url):
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.3（播放器层参数自适应）"
+    VERSION = "98直播吧 v9.6（Cookie 源自动拉）"
 
     def getName(self):
         return "98直播吧"
 
     def init(self, extend=""):
         _start_warm(self)   # ★ 壳启动即异步预热推荐（后台线程，主线程零网络）
+        # ★ v9.5：Cookie 热更新初始化 —— 纯内存 + 本地缓存，零联网
+        try:
+            _G.setdefault("wb_ck_lock", threading.Lock())
+            # ★ v9.6：订阅 ext 里的 Cookie 源 URL，配置一次永久生效
+            _G["cookie_urls"] = _ck_urls_from_extend(extend)
+            c = _ck_from_extend(extend)
+            if c:
+                _G["ext_cookie"] = c
+            # 启动期只认订阅 ext，零文件 IO；本地缓存留给过期自愈时再读
+            if c:
+                _set_wb_cookie(c, "ext", cache=False)
+        except Exception:
+            pass
         # ★ 直接读「订阅列表里给本源配置的 ext」：这是壳唯一保证会传给
         #   py 的通道，纯内存、零联网、零文件扫描，绝不会拖慢首页加载。
         #   支持 ext 里放：{"parses":[...]} / 整段订阅文本 /

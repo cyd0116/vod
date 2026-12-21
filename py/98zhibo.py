@@ -92,6 +92,10 @@ WB_COOKIE_URL = ""
 WB_CDN_BROWSER_UA = True
 WB_CDN_STRICT = True
 WB_CDN_COOKIE = False
+# ★ v9.10：不声明 br/zstd 内容编码。播放器只自动解压 gzip，声明了 br/zstd
+#   会把压缩字节当 mp4 裸数据解 → 「播放地址加载失败」。置 True 可 A/B，
+#   且只补 gzip（播放器能透明解压），永远不会声明 br/zstd。
+WB_CDN_ENCODING = False
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -393,6 +397,8 @@ _WB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 
 # ★★ v9.9：官网播放器对 *.video.weibocdn.com 的真实请求头模板 ★★
 # 逐字段抄自 weibo.com.har entries[0].request.headers（去掉 HTTP/2 伪首部，共 15 项）。
+# ★ v9.10：模板保留 HAR 真值 15 项便于比对；_wb_cdn_headers 交出时摘掉
+#   Accept-Encoding（浏览器 fetch 头，播放器不解压 br/zstd），实交 14 项。
 # 响应 access-control-allow-origin 是精确的 https://weibo.com，不是 *；
 # 所以 Origin / Referer / sec-fetch-site 必须齐全，且 cookies 为空。
 _WB_CDN_HEADERS = {
@@ -2899,7 +2905,7 @@ def _weibo_resolve(url):
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.9（CDN 头对齐 HAR 模板）"
+    VERSION = "98直播吧 v9.10（CDN 头摘内容编码）"
 
     def getName(self):
         return "98直播吧"
@@ -3590,11 +3596,16 @@ class Spider(Spider):
         带完整 sec-ch-ua / sec-fetch-*、Origin=https://weibo.com、
         cookies=[]；响应 ACAO 是精确单源 + x-oss-cdn-auth: success。
         所以 CDN 靠 ssig/Expires/KID 签名与 Origin 校验，不带登录态。
+        ★ v9.10：Accept-Encoding 是浏览器 fetch 头，不交给原生播放器。
         """
         try:
             h = dict(headers)
             if globals().get('WB_CDN_STRICT', True):
-                h.update(_WB_CDN_HEADERS)          # 15 个字段一次对齐
+                h.update(_WB_CDN_HEADERS)          # HAR 模板 15 项一次对齐
+                # ★ v9.10：浏览器 fetch 的内容编码声明不能交给原生播放器。
+                h.pop('Accept-Encoding', None)
+                if globals().get('WB_CDN_ENCODING', False):
+                    h['Accept-Encoding'] = 'gzip'  # A/B：只用播放器可解压的 gzip
             elif globals().get('WB_CDN_BROWSER_UA', True):
                 h['User-Agent'] = _WB_UA
                 h['Referer'] = 'https://weibo.com/'

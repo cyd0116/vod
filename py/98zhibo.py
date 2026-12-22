@@ -47,8 +47,9 @@ from datetime import date, timedelta
 #   * 官方页（腾讯国语 / 腾讯原声 / 爱奇艺 / 优酷 / 咪咕等）：
 #     py 只做「还原真实官方页 + 极简交壳」parse=1 + jx=1 + flag，零 msg；
 #     解析项全部由订阅顶层 parses 段提供，py 不内置、不探测、不抢跑。
-#   * 国语回放：py 直取 1080P，parse=0 直连，不挂 flag / jx。
-#   * localProxy：保持壳基类的空实现 [200, "video/MP2T", ""]。
+#   * 国语回放：py 真取 1080P 直链 → 自带 127.0.0.1 回吐服务交给壳
+#     parse=0，壳播放器零特殊头要求（v9.13）。
+#   * localProxy：v9.11 实现保留作 A/B；v9.13 主路不依赖壳的该契约。
 # ======================================================================
 
 
@@ -104,6 +105,18 @@ WB_CDN_ENCODING = False
 WB_PROXY_ON = True
 WB_PROXY_PORT = 9978
 WB_PROXY_CHUNK = 2 * 1024 * 1024     # 每片 2 MiB < 6 MiB 上限
+# ★★ v9.12：默认把微博正文页【极简交壳】，py 不再造直链 ★★
+#   与官方页同一条已验证可播路径：parse=1 + jx=1 + url=原始页，零 msg。
+#   壳的解析池/WebView 会跑微博页面自身的 JS 播放器（=「原网站播放正常」的环境）。
+#   False → 回到 v9.11 本地代理回吐；再关 WB_PROXY_ON → v9.10 直连。
+WB_WEIBO_TO_SHELL = True
+# ★★ v9.13：py 自带本地回吐服务（不再依赖壳 /proxy?do=py 契约、不再依赖壳透传 header）★★
+#   壳播放器只连 127.0.0.1:<WB_STREAM_PORT>，py 用 HAR 真头向 CDN 取字节回吐。
+#   避开壳自身 9978~9998 端口段，默认 19978（占用则顺延，最多 8 个）。
+#   WB_STREAM_ON=False → 回 v9.12 极简交壳；再关 WB_WEIBO_TO_SHELL → v9.11 本地代理。
+WB_STREAM_ON = True
+WB_STREAM_PORT = 19978
+WB_STREAM_TRIES = 8
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -1731,6 +1744,15 @@ def _resolve_official(target, headers):
 
 
 
+def _wb_shell_return(page, hd=None):
+    """★ v9.12：微博正文页极简交壳（唯一出口，playerContent 与 _relay_play 共用）。
+
+    jx=1 = 调用壳解析池；零 msg/playUrl/format，壳会把 msg 当失败原因弹 ⚠ 页。
+    """
+    return {"parse": 1, "jx": 1, "url": page,
+            "header": hd or {'User-Agent': _UA, 'Referer': 'https://weibo.com/'}}
+
+
 def _relay_play(target, headers, flag="", depth=0):
     """★★ v9.1：98 中转页 → 真实播放地址（所有分组通用）。
 
@@ -1760,6 +1782,10 @@ def _relay_play(target, headers, flag="", depth=0):
         return {"parse": 0, "playUrl": "", "url": pick,
                 "jx": 0, "header": hd, "format": "video/mp4"}
     if kind == "weibo":
+        # ★ v9.12：与 playerContent 同一出口，别在这里偷偷又造直链
+        if globals().get('WB_WEIBO_TO_SHELL', True):
+            hd["Referer"] = "https://weibo.com/"
+            return _wb_shell_return(pick, hd)
         best, _sc = _weibo_resolve(pick)
         if best:
             hd["Referer"] = "https://weibo.com/"
@@ -2992,11 +3018,130 @@ def _wb_proxy_fetch(u, a, b):
 
 
 # ======================================================================
+# ★ v9.13：py 自带本地回吐服务
+#   为什么必须自带：壳播放器不透传 Origin/sec-fetch-*（v9.9/v9.10 实证），
+#   壳的 /proxy?do=py 契约与端口也不受 py 控制（v9.11 实证），而 CDN 只认
+#   浏览器形态的完整头。让壳只连 127.0.0.1，由 py 自己带 HAR 真头取字节，
+#   是唯一不依赖壳任何一层配合的路线。
+# ======================================================================
+_WB_STREAM = {"port": 0, "server": None, "lock": threading.Lock()}
+
+
+def _wb_stream_handler():
+    """构造 Handler 类（延迟 import，启动期零开销）。"""
+    import http.server
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _serve(self, head_only=False):
+            try:
+                q = urllib.parse.urlsplit(self.path)
+                if q.path not in ("/wb", "/wb/"):
+                    self.send_error(404)
+                    return
+                kv = dict(urllib.parse.parse_qsl(q.query, keep_blank_values=True))
+                u = _wb_proxy_unb64(kv.get("u"))
+                page = _wb_proxy_unb64(kv.get("p"))
+                # 只代理本站点明确授权的微博 CDN 目标，不做开放代理
+                if not u.startswith("https://") or "video.weibocdn.com" not in u:
+                    self.send_error(403)
+                    return
+                rng = str(self.headers.get("Range") or "")
+                m = re.search(r"bytes=(\d+)-(\d*)", rng)
+                chunk = int(globals().get('WB_PROXY_CHUNK', 2 * 1024 * 1024))
+                a = int(m.group(1)) if m else 0
+                b = int(m.group(2)) if (m and m.group(2)) else a + chunk - 1
+                b = min(b, a + chunk - 1)
+                body, cr = _wb_proxy_fetch(u, a, b)
+                if not body and page.startswith("https://weibo.com/"):
+                    fresh, _sc = _weibo_resolve(page)   # 签名过期：重取一次
+                    if fresh:
+                        body, cr = _wb_proxy_fetch(fresh, a, b)
+                if not body:
+                    self.send_error(502)
+                    return
+                self.send_response(206)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", cr)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                # ★ 真测抓到：protocol_version=HTTP/1.1 时若不显式关连接，
+                #   curl 拿到完整字节后仍等到 12s 超时（播放器同样会卡住）。
+                self.close_connection = True
+                self.end_headers()
+                if not head_only:
+                    try:
+                        self.wfile.write(body)
+                        self.wfile.flush()
+                    except Exception:
+                        pass
+            except Exception:
+                try:
+                    self.send_error(502)
+                except Exception:
+                    pass
+
+        def do_GET(self):
+            self._serve()
+
+        def do_HEAD(self):
+            self._serve(head_only=True)
+
+    return _H
+
+
+def _wb_stream_start():
+    """幂等启动本地服务；失败返回 0，由调用方回退到交壳，不让播放更差。"""
+    with _WB_STREAM["lock"]:
+        if _WB_STREAM["server"] is not None:
+            return _WB_STREAM["port"]
+        try:
+            import http.server
+            import socketserver
+
+            class _S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+                daemon_threads = True
+                allow_reuse_address = True
+
+            base = int(globals().get('WB_STREAM_PORT', 19978))
+            tries = int(globals().get('WB_STREAM_TRIES', 8))
+            for p in range(base, base + tries):
+                try:
+                    srv = _S(("127.0.0.1", p), _wb_stream_handler())
+                except OSError:
+                    continue
+                t = threading.Thread(target=srv.serve_forever, name="wb-stream")
+                t.daemon = True
+                t.start()
+                _WB_STREAM["server"] = srv
+                _WB_STREAM["port"] = p
+                return p
+        except Exception:
+            pass
+        return 0
+
+
+def _wb_stream_url(u, page=""):
+    """交给壳的播放地址：本机回吐入口 + 真实直链 + 原始微博页（签名失效重取用）。"""
+    p = _wb_stream_start()
+    if not p:
+        return ""
+    return ("http://127.0.0.1:%d/wb?u=%s&p=%s"
+            % (p, urllib.parse.quote(_wb_proxy_b64(u), safe=""),
+               urllib.parse.quote(_wb_proxy_b64(page), safe="")))
+
+
+# ======================================================================
 # Spider —— hipy 标准骨架
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.11（本地代理回吐）"
+    VERSION = "98直播吧 v9.13（py自带本地回吐·1080P直连）"
 
     def getName(self):
         return "98直播吧"
@@ -3749,6 +3894,24 @@ class Spider(Spider):
 
             # ---- 主链路 ②：微博主动取流（游客会话 + 接口） ----
             if _is_weibo(target):
+                # ★★ v9.13 主路：py 自带本地回吐 ★★
+                #   第四批取证：v9.12 交微博正文页(jx=1)后，解析池 0 条、
+                #   界面直接「播放地址加载失败」→ 壳没有消费这个返回形态。
+                #   改为 py 真取 1080P 直链，交给壳一个 127.0.0.1 地址；
+                #   CDN 的 Origin/sec-fetch-* 由 py 的 Python 客户端送达，
+                #   不依赖壳透传 header、不依赖壳 /proxy?do=py 契约、不依赖解析池。
+                if globals().get('WB_STREAM_ON', True):
+                    best, _sc = _weibo_resolve(target)
+                    if best:
+                        lu = _wb_stream_url(best, target)
+                        if lu:
+                            return {"parse": 0, "playUrl": "", "url": lu,
+                                    "jx": 0, "header": {}, "format": 'video/mp4'}
+                    # 取不到直链或服务起不来：原样交壳，形态与 v9.12 一致，不更差
+                    return _wb_shell_return(target)
+                # ---- 回退开关：关 WB_STREAM_ON 即回到 v9.12 ----
+                if globals().get('WB_WEIBO_TO_SHELL', True):
+                    return _wb_shell_return(target)
                 best, sc = _weibo_resolve(target)
                 if best:
                     if globals().get('WB_PROXY_ON', True):

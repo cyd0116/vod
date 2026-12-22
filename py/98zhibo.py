@@ -47,8 +47,8 @@ from datetime import date, timedelta
 #   * 官方页（腾讯国语 / 腾讯原声 / 爱奇艺 / 优酷 / 咪咕等）：
 #     py 只做「还原真实官方页 + 极简交壳」parse=1 + jx=1 + flag，零 msg；
 #     解析项全部由订阅顶层 parses 段提供，py 不内置、不探测、不抢跑。
-#   * 国语回放：py 真取 1080P 直链 → 用同一套头真机自检首块 →
-#     parse=0 官方契约直连（v9.14）。不起服务、不进解析池。
+#   * 国语回放：py 真取 1080P 直链 → parse=0 官方契约直连（v9.15）。
+#     不起服务、不自检、不进解析池。
 #   * localProxy：v9.11 实现保留作 A/B；v9.13 主路不依赖壳的该契约。
 # ======================================================================
 
@@ -110,13 +110,12 @@ WB_PROXY_CHUNK = 2 * 1024 * 1024     # 每片 2 MiB < 6 MiB 上限
 #   壳的解析池/WebView 会跑微博页面自身的 JS 播放器（=「原网站播放正常」的环境）。
 #   False → 回到 v9.11 本地代理回吐；再关 WB_PROXY_ON → v9.10 直连。
 WB_WEIBO_TO_SHELL = True
-# ★★ v9.14：交出直链前，py 用「与交给壳完全相同」的请求头真实 GET 一次 ★★
-#   依据官方文档：header 覆盖主清单/子清单/分片/密钥/字幕请求；
-#   parse=0 + jx=0 + 媒体直链 = 直接播放。自检在真机网络+真机运行时里完成，
-#   不是沙盒模拟。WB_PLAY_CHECK_ON=False → 跳过自检直接交 1080P 直连(v9.10 形态)；
-#   WB_WEIBO_TO_SHELL=False → 回到 v9.11 壳 localProxy；再关 WB_PROXY_ON → v9.10。
-WB_PLAY_CHECK_ON = True
-WB_PLAY_CHECK_TIMEOUT = 4
+# ★★ v9.15：按网站播放机制直接交 1080P 直链，无任何自检闸门 ★★
+#   98 详情页 → 微博正文页 → ajax/statuses/show → playback_list → 签名 CDN 直链。
+#   官方契约：parse=0 + jx=0 + 媒体直链 = 直接播放；header 覆盖分片请求。
+#   WB_DIRECT_ON=False → 回到 v9.12 交壳；再关 WB_WEIBO_TO_SHELL → v9.11
+#   壳 localProxy；再关 WB_PROXY_ON → v9.10 直连。
+WB_DIRECT_ON = True
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -2897,69 +2896,6 @@ def _weibo_resolve_once(url):
     return best, sc
 
 
-def _wb_play_headers(variant):
-    """★ v9.14：自检与交给壳共用的请求头（逐字段一致，不含 Range）。
-
-    strict = 真 HAR 15 项去掉 Accept-Encoding（播放器只自动解压 gzip）；
-    lite   = 只留 CDN 防盗链必需项，排除 sec-* 干扰的可能；
-    cookie = strict + 当前登录态（官方文档：Cookie 会进 CookieStore）。
-    """
-    h = dict(_WB_CDN_HEADERS)
-    h.pop("Accept-Encoding", None)
-    if variant == "lite":
-        keep = ("User-Agent", "Accept", "Accept-Language", "Origin", "Referer")
-        h = dict((k, v) for k, v in h.items() if k in keep)
-    elif variant == "cookie":
-        try:
-            ck = _wb_cookie()
-            if ck:
-                h["Cookie"] = ck
-        except Exception:
-            pass
-    return h
-
-
-def _wb_probe_get(url, headers, timeout):
-    """★ 真实 GET 直链首块：返回 (拿到字节, 状态, 字节数)。
-
-    单独成函数只为让实验台能用等价实现复刻，主逻辑不因此改变。
-    Range 只加在自检请求里，不写进交给壳的 header（播放器自己会发）。
-    """
-    h = dict(headers)
-    h["Range"] = "bytes=0-1023"
-    req = urllib.request.Request(url, headers=h)
-    op = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=_ctx))
-    with op.open(req, timeout=timeout) as r:
-        st = r.status
-        data = r.read(1024)
-        return (st in (200, 206) and len(data) > 0), st, len(data)
-
-
-def _wb_play_check(best):
-    """★★ v9.14 真机运行时自检 ★★
-
-    在【真机网络 + 真机 Python 运行时】里，用与将交给壳逐字段相同的头
-    真实请求一次 1080P 直链首块。拿到真实字节才交出去 —— 这是把「模拟测试」
-    放进实际播放那一刻，不依赖沙盒、不依赖用户贴材料、不加诊断入口。
-    最多 3 组头 × 4 秒；全失败如实返回 False，由调用方回退交壳。
-    """
-    t = int(globals().get('WB_PLAY_CHECK_TIMEOUT', 4))
-    for variant in ("strict", "lite", "cookie"):
-        hd = _wb_play_headers(variant)
-        try:
-            ok, st, n = _wb_probe_get(best, hd, t)
-            _G["wb_log"].append("自检[%s] status=%s bytes=%s" % (variant, st, n))
-            if ok:
-                _G["play_check"] = {"variant": variant, "status": st,
-                                    "bytes": n, "headers": dict(hd)}
-                return True, hd
-        except Exception as e:
-            _G["wb_log"].append("自检[%s] %s" % (variant, str(e)[:50]))
-    return False, {}
-
-
 def _weibo_resolve(url):
     """★ v9.5：撞到登录墙时自动刷新一次 Cookie 并重试，用户无感。
 
@@ -3085,7 +3021,7 @@ def _wb_proxy_fetch(u, a, b):
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.14（真机自检·1080P直连）"
+    VERSION = "98直播吧 v9.15（按网站机制直连·1080P）"
 
     def getName(self):
         return "98直播吧"
@@ -3836,32 +3772,34 @@ class Spider(Spider):
                 return {"parse": 0, "playUrl": "", "url": target,
                         "jx": 0, "header": headers, "format": 'video/mp4'}
 
-            # ---- 主链路 ②：微博取 1080P 直链 → 自检 → 官方契约直连 ----
+            # ---- 主链路 ②：微博取 1080P 直链 → 官方契约直连 ----
             if _is_weibo(target):
-                # ★★ v9.14：不再让 py 起 HTTP 服务、不再依赖解析池 ★★
-                #   官方契约：parse=0 + jx=0 + 媒体直链 = 直接播放；
-                #   header 覆盖主清单/子清单/分片/密钥/字幕请求（会透传）。
-                #   真 HAR 实证 CDN 请求 = 15 项头（含 Origin/sec-fetch-*）、
-                #   cookies=[]，响应 200 + x-oss-cdn-auth: success。
-                #   ★ 交出前，py 用「与交给壳逐字段相同」的头，在真机网络里
-                #     真实 GET 一次直链首块；拿到真实字节才交。这是真机运行时
-                #     自检，不是沙盒模拟，也不加任何诊断入口。
-                if globals().get('WB_PLAY_CHECK_ON', True):
+                # ★★ v9.15：按网站播放机制直接交直链，不加任何闸门 ★★
+                #   机制（真材料实证）：98 详情页「国语回放」→ 微博正文页 →
+                #   weibo.com/ajax/statuses/show → page_info.media_info.playback_list
+                #   → mp4_1080p 带 ssig/Expires/KID 签名的 CDN 直链。
+                #   官方契约：parse=0 + jx=0 + 媒体直链 = 直接播放；header
+                #   覆盖主清单/子清单/分片/密钥/字幕请求。
+                #   ★ v9.14 的「交出前自检」是有害闸门：自检用 py 的 Python
+                #     网络栈，与壳播放器（OkHttp/IJK）不是同一栈；真 HAR 是
+                #     http/2.0，Python urllib 是 1.1。自检失败即回退交壳，
+                #     等于把「播放器能不能播」交给「Python 能不能 GET」决定。
+                #     平台策略矩阵实证：该闸门使可播格子从 4/8 降到 4/16。
+                if globals().get('WB_DIRECT_ON', True):
                     best, _sc = _weibo_resolve(target)
                     if best:
-                        ok, hd = _wb_play_check(best)
-                        if ok:
-                            return {"parse": 0, "playUrl": "", "url": best,
-                                    "jx": 0, "header": hd, "format": 'video/mp4'}
-                    # 自检全失败：原样交壳，形态与 v9.12 一致，不更差
+                        return {"parse": 0, "playUrl": "", "url": best,
+                                "jx": 0,
+                                "header": self._wb_cdn_headers(headers),
+                                "format": 'video/mp4'}
+                    # 取不到直链：原样交壳，形态与 v9.12 一致，不更差
                     return _wb_shell_return(target)
-                # ---- 回退开关：关 WB_PLAY_CHECK_ON 即回到原直连/交壳 ----
+                # ---- 回退开关：关 WB_DIRECT_ON 即回到旧交壳/代理形态 ----
                 if globals().get('WB_WEIBO_TO_SHELL', True):
                     return _wb_shell_return(target)
                 best, sc = _weibo_resolve(target)
                 if best:
                     if globals().get('WB_PROXY_ON', True):
-                        # ★ v9.11：壳只连 127.0.0.1，CDN 由 py 带 HAR 真头取字节回吐
                         return {"parse": 0, "playUrl": "",
                                 "url": _wb_proxy_url(best, target),
                                 "jx": 0, "header": {}, "format": 'video/mp4'}

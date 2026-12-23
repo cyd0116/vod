@@ -83,14 +83,18 @@ from datetime import date, timedelta
 #   自动换 → 自动重试；平时后台静默比对，源一换就跟上，不必等撞墙。
 #   也可填下面 WB_COOKIE_URL（优先级低于 ext），不改 py 也行。
 WB_COOKIE_URL = ""
-# ★ v9.16：回到「原来的 py」形态 —— 只保留 Cookie 自动更新这一项改动。
+# ★ v9.18：回到「原来的 py」形态 —— 只保留 Cookie 自动更新这一项改动。
+#   用户实证：电脑播微博比赛**不用登录、没有真账号**，Cookie 就是访客会话
+#   （SUB 开头，无 SUBP）。所以不要去找「真账号 Cookie」，也不要加 SUBP。
+#   内置兜底 = 用户 12-23 提供的浏览器全部 Cookie（只更新 PC_TOKEN 等字段）。
+#   自动更新仍由订阅 ext 的 wb_cookie_url 驱动，源一换就跟上。
 #   12-23 真机 logcat 定案：此前多改的 14 项浏览器头让壳 IJK 播放器在
 #   IjkMediaPlayer_setDataSourceAndHeaders 阶段就抛异常（异常类被 APK 裁掉，
 #   表现为 ClassNotFoundException），一个网络请求都没发出 →「播放地址加载失败」。
 #   交出最小 UA + Referer + parse=0 + 直链，即历史上一直能播 1080P 的形态。
 #   播放侧不再有任何开关 / 代理 / 自检 / 交壳试验分支。
 
-WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
+WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWhF4Le62I4RbRdhDW-OLr9a884TgdEcPUcBDRf09dIzf76hcMG0vlm1PcUz-e0GDnyHuyjVKe7xJspWGSht9vS0=; PC_TOKEN=2939b08986"
 
 # ======================================================================
 # ★ 解析兜底配置（只在 py 自己取不到直链时才触发，不影响现有播放）
@@ -2365,7 +2369,39 @@ def _ck_probe(ck):
             if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
                 raw = gzip.decompress(raw)
         t = raw.decode("utf-8", "ignore")
+        # ★ v9.18：只判「登录态是否有效」（idstr + 正文长度），不掺媒体字段。
+        #   媒体下发是另一回事：12-22 15153B 含 playback_list，12-23 3353B
+        #   只剩 url_struct，但两者 ok:1、Cookie 都有效。若把媒体字段塞进
+        #   probe，降级环境下 verify=True 会永远拒绝换 Cookie → 自动更新失效。
         return '"idstr"' in t and len(t) > 1000
+    except Exception:
+        return False
+
+
+def _ck_media_probe(ck):
+    """★ v9.18：判当前会话能否拿到视频流信息（与登录态有效性分开）。
+
+    真材料：同一条微博、同一个 SUB、同一套请求姿势，12-22 响应 15153B 含
+    page_info.media_info.playback_list，12-23 只剩 3353B 的 url_struct。
+    所以「取不到流」不等于「Cookie 过期」，不能混为一谈。
+    """
+    if not _ck_valid(ck):
+        return False
+    u = "https://weibo.com/ajax/statuses/show?id=%s&locale=zh-CN" % _CK_PROBE_MID
+    h = {"User-Agent": _WB_UA, "Accept": "application/json, text/plain, */*",
+         "Referer": "https://weibo.com/", "X-Requested-With": "XMLHttpRequest",
+         "Cookie": ck}
+    try:
+        req = urllib.request.Request(u, headers=h)
+        op = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=_ctx))
+        with op.open(req, timeout=3) as r:
+            raw = r.read()
+            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+        t = raw.decode("utf-8", "ignore")
+        return bool(re.search(r'page_info|playback_list|Component_Play_Playinfo', t))
     except Exception:
         return False
 
@@ -2772,9 +2808,10 @@ def _weibo_resolve_once(url):
     if oids:
         oid = oids[0]
         pg = "/tv/show/" + oid
+        # ★ v9.17：page 在 query，body 只有 data（吾爱破解 / parse-video-py 实证）
         payload = urllib.parse.urlencode({
             "data": json.dumps({"Component_Play_Playinfo": {"oid": oid}},
-                               separators=(",", ":")), "page": pg})
+                               separators=(",", ":"))})
         sources.append(("tv/component", "POST",
                         "https://weibo.com/tv/api/component?page=" +
                         urllib.parse.quote(pg, safe="/:"),
@@ -2804,6 +2841,10 @@ def _weibo_resolve_once(url):
         if sc >= 100:
             log.append("正文页直接命中最高档，跳过接口探测")
             return best, sc
+    # ★ v9.17：视频 oid(1034:<fid>) 常在 ajax 响应的 url_struct 里，与微博 mid
+    #   不是同一个数。只从正文页抽会拼错（日志实证 oid=无 → 1034:<mid> → null）。
+    tried_oid = set(oids)
+    extra = []
     for name, kind, arg, payload, ref in sources:
         if auth_fail and "m.weibo.cn" not in arg:
             continue
@@ -2820,6 +2861,20 @@ def _weibo_resolve_once(url):
             if not body:
                 log.append("%-13s 无响应" % name)
                 continue
+            for mo in _OID_ANY.finditer(_unesc(body)[:200000]):
+                o = mo.group(0)
+                if (o.startswith("1034:") and o not in tried_oid and
+                        len(extra) < 3):
+                    tried_oid.add(o)
+                    pg2 = "/tv/show/" + o
+                    pl2 = urllib.parse.urlencode({"data": json.dumps(
+                        {"Component_Play_Playinfo": {"oid": o}},
+                        separators=(",", ":"))})
+                    extra.append(("component/" + o.split(":")[-1][:6], "POST",
+                                  "https://weibo.com/tv/api/component?page=" +
+                                  urllib.parse.quote(pg2, safe="/:"),
+                                  pl2, "https://weibo.com" + pg2))
+                    log.append("学到视频oid %s → 补 component 请求" % o)
             if re.search(r'"ok"\s*:\s*-?100|login\.php|visitor/visitor',
                          body[:400], re.I):
                 log.append("%-13s 需登录(缺Cookie)" % name)
@@ -2835,6 +2890,22 @@ def _weibo_resolve_once(url):
                 break
         except Exception as e:
             log.append("%-13s 异常 %s" % (name, str(e)[:40]))
+    # 二次 component：用响应里学到的真实视频 oid 再试（最多 3 次）
+    for name, kind, arg, payload, ref in extra:
+        if sc >= 100:
+            break                      # 已拿到最高档，不再多打请求
+        try:
+            body = _wb_req(arg, data=payload, ref=ref, ajax=True, timeout=3)
+            if not body:
+                log.append("%-16s 无响应" % name); continue
+            c2 = _weibo_pick(body)
+            if c2 and c2[0][0] > sc:
+                best, sc = c2[0][2], c2[0][0]
+                log.append("%-16s ★命中 %d分" % (name, sc))
+            else:
+                log.append("%-16s len=%d 流=0" % (name, len(body)))
+        except Exception:
+            pass
     if not best:
         log.append("结论: 未取到直链" + ("（登录态失效，触发自愈）"
                                         if _G["wb_expired"] else ""))
@@ -2851,8 +2922,12 @@ def _weibo_resolve(url):
         # 成功也不闲着：后台静默比对源，源一换就跟上，下次不必撞墙
         _ck_poll_async()
         return best, sc
-    if not _G["wb_expired"]:
+    # ★ v9.17：降级态（ok:1 但不下发媒体字段）也算「登录态不可用」。
+    degraded = not _ck_media_probe(_wb_cookie() or WB_COOKIE)
+    if not _G["wb_expired"] and not degraded:
         return best, sc
+    if degraded and not _G["wb_expired"]:
+        _G["wb_log"].append("★ 登录态降级（show 无 page_info）→ 尝试热更新")
     _G["wb_log"].append("Cookie 已过期 → 尝试热更新")
     if _refresh_cookie(force=True):
         src = _G["wb_cookie_src"]
@@ -3604,8 +3679,12 @@ class Spider(Spider):
             if _is_weibo(target):
                 best, _sc = _weibo_resolve(target)
                 if best:
+                    # ★ v9.17：CDN 只需 UA + Referer: https://weibo.com/
+                    #   （weibo-core 实测不把账号 Cookie 转发给 CDN；真 HAR 同）。
+                    hd = dict(headers)
+                    hd["Referer"] = "https://weibo.com/"
                     return {"parse": 0, "playUrl": "", "url": best,
-                            "jx": 0, "header": headers, "format": 'video/mp4'}
+                            "jx": 0, "header": hd, "format": 'video/mp4'}
                 return _wb_shell_return(target)
 
             # ---- 主链路 ③：98 中转页 → 任意文本抠真实地址（v9.1） ----

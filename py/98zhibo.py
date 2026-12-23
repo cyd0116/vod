@@ -47,9 +47,9 @@ from datetime import date, timedelta
 #   * 官方页（腾讯国语 / 腾讯原声 / 爱奇艺 / 优酷 / 咪咕等）：
 #     py 只做「还原真实官方页 + 极简交壳」parse=1 + jx=1 + flag，零 msg；
 #     解析项全部由订阅顶层 parses 段提供，py 不内置、不探测、不抢跑。
-#   * 国语回放：py 真取 1080P 直链 → parse=0 官方契约直连（v9.15）。
+#   * 国语回放：py 真取 1080P 直链 → parse=0 官方契约直连（v9.16）。
 #     不起服务、不自检、不进解析池。
-#   * localProxy：v9.11 实现保留作 A/B；v9.13 主路不依赖壳的该契约。
+#   * 播放侧只交最小头 + 1080P 直链，不依赖壳的本地代理契约。
 # ======================================================================
 
 
@@ -70,7 +70,7 @@ from datetime import date, timedelta
 #     v.qq.com 等真实官方页，再极简交壳，顺序仍由壳(超级解析→https)。
 #     不试直连/不取流/不探测/不重试/不写 msg；自检可回显完整链路。
 #     备选 OFFICIAL_SNIFF_PREFIX="video://" 走 X5 WebView 嗅探。
-#   * localProxy 返回三元素 [code, ctype, body]
+#   * Cookie 过期由订阅 ext 的源 URL 自动拉新，不需改 py
 # ======================================================================
 
 # ★★ 微博分节录像若仍不能播，只改这一行 ★★
@@ -83,39 +83,13 @@ from datetime import date, timedelta
 #   自动换 → 自动重试；平时后台静默比对，源一换就跟上，不必等撞墙。
 #   也可填下面 WB_COOKIE_URL（优先级低于 ext），不改 py 也行。
 WB_COOKIE_URL = ""
-# ★ v9.9：微博 CDN 直链请求头 = 官网播放器真实请求头模板（HAR 实证）
-#   依据 weibo.com.har entries[0]：podcast.video.weibocdn.com 的 fetch 请求
-#   带 origin=https://weibo.com + 全套 sec-ch-ua / sec-fetch-*，cookies=[]。
-#   CDN 走 ssig/Expires/KID 签名 + ACAO 精确单源，不认微博登录 Cookie。
-#   WB_CDN_STRICT  = 用完整 HAR 模板（推荐）
-#   WB_CDN_COOKIE  = 默认 False（HAR 无 Cookie；置 True 可 A/B）
-#   两个都改 False 即回到 v9.7 形态，便于真机定位。
-WB_CDN_BROWSER_UA = True
-WB_CDN_STRICT = True
-WB_CDN_COOKIE = False
-# ★ v9.10：不声明 br/zstd 内容编码。播放器只自动解压 gzip，声明了 br/zstd
-#   会把压缩字节当 mp4 裸数据解 → 「播放地址加载失败」。置 True 可 A/B，
-#   且只补 gzip（播放器能透明解压），永远不会声明 br/zstd。
-WB_CDN_ENCODING = False
-# ★★ v9.11：走壳内置本地代理，由 py 自己向 CDN 取字节再回吐 ★★
-#   依据官方文档：/proxy?do=py → Python 蜘蛛 localProxy(param)，返回
-#   [status, ctype, body(bytes), headers]，解码 body 上限 6 MiB，需 206+Content-Range。
-#   壳只连 127.0.0.1，CDN 的 Origin/sec-fetch-* 由 py 真正送达，不依赖壳透传。
-#   WB_PROXY_ON=False 即精确回到 v9.10 直连形态，便于真机 A/B。
-WB_PROXY_ON = True
-WB_PROXY_PORT = 9978
-WB_PROXY_CHUNK = 2 * 1024 * 1024     # 每片 2 MiB < 6 MiB 上限
-# ★★ v9.12：默认把微博正文页【极简交壳】，py 不再造直链 ★★
-#   与官方页同一条已验证可播路径：parse=1 + jx=1 + url=原始页，零 msg。
-#   壳的解析池/WebView 会跑微博页面自身的 JS 播放器（=「原网站播放正常」的环境）。
-#   False → 回到 v9.11 本地代理回吐；再关 WB_PROXY_ON → v9.10 直连。
-WB_WEIBO_TO_SHELL = True
-# ★★ v9.15：按网站播放机制直接交 1080P 直链，无任何自检闸门 ★★
-#   98 详情页 → 微博正文页 → ajax/statuses/show → playback_list → 签名 CDN 直链。
-#   官方契约：parse=0 + jx=0 + 媒体直链 = 直接播放；header 覆盖分片请求。
-#   WB_DIRECT_ON=False → 回到 v9.12 交壳；再关 WB_WEIBO_TO_SHELL → v9.11
-#   壳 localProxy；再关 WB_PROXY_ON → v9.10 直连。
-WB_DIRECT_ON = True
+# ★ v9.16：回到「原来的 py」形态 —— 只保留 Cookie 自动更新这一项改动。
+#   12-23 真机 logcat 定案：此前多改的 14 项浏览器头让壳 IJK 播放器在
+#   IjkMediaPlayer_setDataSourceAndHeaders 阶段就抛异常（异常类被 APK 裁掉，
+#   表现为 ClassNotFoundException），一个网络请求都没发出 →「播放地址加载失败」。
+#   交出最小 UA + Referer + parse=0 + 直链，即历史上一直能播 1080P 的形态。
+#   播放侧不再有任何开关 / 代理 / 自检 / 交壳试验分支。
+
 WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; UOR=,,spr_auto_trackid_82c968a765a1ab22; ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWqByAoY84Aw_1yn-y6mEEVG1fWA_GyWwqltAXPL58HhYndjTb-sVWI0t1G-y_F5XpXhyibx_nNLPivcNOPFEjtw=; PC_TOKEN=3b3747377f"
 
 # ======================================================================
@@ -414,32 +388,6 @@ _UA = ("Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 _WB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
           "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-
-# ★★ v9.9：官网播放器对 *.video.weibocdn.com 的真实请求头模板 ★★
-# 逐字段抄自 weibo.com.har entries[0].request.headers（去掉 HTTP/2 伪首部，共 15 项）。
-# ★ v9.10：模板保留 HAR 真值 15 项便于比对；_wb_cdn_headers 交出时摘掉
-#   Accept-Encoding（浏览器 fetch 头，播放器不解压 br/zstd），实交 14 项。
-# 响应 access-control-allow-origin 是精确的 https://weibo.com，不是 *；
-# 所以 Origin / Referer / sec-fetch-site 必须齐全，且 cookies 为空。
-_WB_CDN_HEADERS = {
-    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                   "AppleWebKit/537.36 (KHTML, like Gecko) "
-                   "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"),
-    "Accept": "*/*",
-    "Accept-Encoding": "gzip, deflate, br, zstd",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
-    "Cache-Control": "no-cache",
-    "Pragma": "no-cache",
-    "Priority": "u=1, i",
-    "Origin": "https://weibo.com",
-    "Referer": "https://weibo.com/",
-    "Sec-Ch-Ua": '"Microsoft Edge";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
-    "Sec-Ch-Ua-Mobile": "?0",
-    "Sec-Ch-Ua-Platform": '"Windows"',
-    "Sec-Fetch-Dest": "empty",
-    "Sec-Fetch-Mode": "cors",
-    "Sec-Fetch-Site": "cross-site",
-}
 
 _HREF_RE = re.compile(
     r'<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))[^>]*>([\s\S]*?)</a>', re.I)
@@ -1781,10 +1729,7 @@ def _relay_play(target, headers, flag="", depth=0):
         return {"parse": 0, "playUrl": "", "url": pick,
                 "jx": 0, "header": hd, "format": "video/mp4"}
     if kind == "weibo":
-        # ★ v9.12：与 playerContent 同一出口，别在这里偷偷又造直链
-        if globals().get('WB_WEIBO_TO_SHELL', True):
-            hd["Referer"] = "https://weibo.com/"
-            return _wb_shell_return(pick, hd)
+        # ★ v9.16：与 playerContent 主链路同一形态，别在这里偷偷又造直链
         best, _sc = _weibo_resolve(pick)
         if best:
             hd["Referer"] = "https://weibo.com/"
@@ -2932,96 +2877,12 @@ def _weibo_resolve(url):
         "无可用新 Cookie：在订阅 ext 放 wb_cookie_url 或 wb_cookie 即可，无需改 py")
     return "", 0
 
-
-# ======================================================================
-# ★★ v9.11：本地代理取流（壳 /proxy?do=py → localProxy(param)） ★★
-# 契约来源：TVBox/FongMi 官方文档「本地代理与服务端接口」+ Pyramid 爬虫写法
-#   * playerContent 写死 http://127.0.0.1:9978/proxy?do=py&... 会被换成本机实际地址
-#   * param 是 dict；返回 [status, contentType, body, headers?]，body 可 bytes
-#   * 宿主把 Range 转发给 source，校验 206 与 Content-Range 一致，不自动切 200
-#   * 解码 body 上限 6 MiB → 必须分块
-# ======================================================================
-_WB_PROXY_KEYS = ("Range", "range", "HTTP_RANGE", "http_range", "RangeHeader")
-
-
-def _wb_proxy_b64(u):
-    """把真实直链编成 urlsafe base64，避免 & / ? 破坏本地代理 query。"""
-    try:
-        return base64.urlsafe_b64encode(str(u).encode("utf-8")).decode("ascii")
-    except Exception:
-        return ""
-
-
-def _wb_proxy_unb64(x):
-    try:
-        x = str(x or "")
-        x += "=" * (-len(x) % 4)
-        return base64.urlsafe_b64decode(x.encode("ascii")).decode("utf-8", "ignore")
-    except Exception:
-        return ""
-
-
-def _wb_proxy_url(u, page=""):
-    """交给壳的播放地址：本地代理入口 + 真实直链 + 原始微博页(供签名失效重取)。"""
-    return ("http://127.0.0.1:%d/proxy?do=py&type=wb&u=%s&p=%s"
-            % (globals().get('WB_PROXY_PORT', 9978),
-               urllib.parse.quote(_wb_proxy_b64(u), safe=""),
-               urllib.parse.quote(_wb_proxy_b64(page), safe="")))
-
-
-def _wb_proxy_range(param):
-    """从宿主转发的 param 里找 Range（多种键名自适应）。"""
-    p = param if isinstance(param, dict) else {}
-    for k in _WB_PROXY_KEYS:
-        v = p.get(k)
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    hd = p.get("headers") or p.get("header") or {}
-    if isinstance(hd, dict):
-        for k, v in hd.items():
-            if str(k).lower() == "range" and isinstance(v, str):
-                return v.strip()
-    return ""
-
-
-def _wb_proxy_fetch(u, a, b):
-    """py 自己向 CDN 发请求，带 HAR 真头 + Range，返回 (bytes, Content-Range)。
-
-    上游 206 → 直接用其 Content-Range 的总长；
-    上游 200（忽略 Range）→ 自己切片（宿主不会替我们切），并造出 Content-Range。
-    """
-    chunk = int(globals().get('WB_PROXY_CHUNK', 2 * 1024 * 1024))
-    h = dict(_WB_CDN_HEADERS)              # 15 项 HAR 真值
-    h.pop("Accept-Encoding", None)          # 不声明 br/zstd
-    h["Range"] = "bytes=%d-%d" % (a, b)
-    req = urllib.request.Request(u, headers=h)
-    op = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=_ctx))
-    with op.open(req, timeout=12) as r:
-        cr = str(r.headers.get("Content-Range") or "")
-        cl = str(r.headers.get("Content-Length") or "")
-        if r.status == 206 and cr:
-            data = r.read(chunk + 1)
-            m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", cr)
-            if m:
-                ua, total = int(m.group(1)), m.group(3)
-            else:
-                ua, total = a, (cl or "*")
-            return data, "bytes %d-%d/%s" % (ua, ua + len(data) - 1, total)
-        # 200：上游忽略 Range，只读需要的部分并自己切片
-        raw = r.read(a + chunk)
-        part = raw[a:b + 1]          # ★ 严格按宿主请求的 [a,b] 切，不切满整块
-        total = cl or (str(len(raw)) if len(raw) < a + chunk else "*")
-        return part, "bytes %d-%d/%s" % (a, a + len(part) - 1, total)
-
-
 # ======================================================================
 # Spider —— hipy 标准骨架
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.15（按网站机制直连·1080P）"
+    VERSION = "98直播吧 v9.16（原版形态·Cookie自动更新）"
 
     def getName(self):
         return "98直播吧"
@@ -3701,41 +3562,6 @@ class Spider(Spider):
         result = {'list': videos}
         return result
 
-    # ------------------------------------------------------------------
-
-
-    @staticmethod
-    def _wb_cdn_headers(headers):
-        """★ v9.9：逐字段复刻官网播放器对 CDN 的真实请求头（HAR 实证）。
-
-        weibo.com.har entries[0]：podcast.video.weibocdn.com 的 fetch
-        带完整 sec-ch-ua / sec-fetch-*、Origin=https://weibo.com、
-        cookies=[]；响应 ACAO 是精确单源 + x-oss-cdn-auth: success。
-        所以 CDN 靠 ssig/Expires/KID 签名与 Origin 校验，不带登录态。
-        ★ v9.10：Accept-Encoding 是浏览器 fetch 头，不交给原生播放器。
-        """
-        try:
-            h = dict(headers)
-            if globals().get('WB_CDN_STRICT', True):
-                h.update(_WB_CDN_HEADERS)          # HAR 模板 15 项一次对齐
-                # ★ v9.10：浏览器 fetch 的内容编码声明不能交给原生播放器。
-                h.pop('Accept-Encoding', None)
-                if globals().get('WB_CDN_ENCODING', False):
-                    h['Accept-Encoding'] = 'gzip'  # A/B：只用播放器可解压的 gzip
-            elif globals().get('WB_CDN_BROWSER_UA', True):
-                h['User-Agent'] = _WB_UA
-                h['Referer'] = 'https://weibo.com/'
-                h['Origin'] = 'https://weibo.com'
-                h['Accept'] = '*/*'
-            if globals().get('WB_CDN_COOKIE', False):
-                ck = _wb_cookie()
-                if ck:
-                    h['Cookie'] = ck
-            else:
-                h.pop('Cookie', None)              # HAR: cookies=[]
-            return h
-        except Exception:
-            return headers
 
     def playerContent(self, flag, id, vipFlags):
         """★ 官方视频(腾讯国语/腾讯原声等)：最优先、py 零动作。
@@ -3772,44 +3598,15 @@ class Spider(Spider):
                 return {"parse": 0, "playUrl": "", "url": target,
                         "jx": 0, "header": headers, "format": 'video/mp4'}
 
-            # ---- 主链路 ②：微博取 1080P 直链 → 官方契约直连 ----
+            # ---- 主链路 ②：微博取 1080P 直链 → 直接交壳原生播放器 ----
+            #   与「原来的 py」逐字段一致：parse=0 + 最小 UA/Referer + 直链。
+            #   Cookie 自动更新在 _weibo_resolve → _wb_req 内完成，不影响返回形态。
             if _is_weibo(target):
-                # ★★ v9.15：按网站播放机制直接交直链，不加任何闸门 ★★
-                #   机制（真材料实证）：98 详情页「国语回放」→ 微博正文页 →
-                #   weibo.com/ajax/statuses/show → page_info.media_info.playback_list
-                #   → mp4_1080p 带 ssig/Expires/KID 签名的 CDN 直链。
-                #   官方契约：parse=0 + jx=0 + 媒体直链 = 直接播放；header
-                #   覆盖主清单/子清单/分片/密钥/字幕请求。
-                #   ★ v9.14 的「交出前自检」是有害闸门：自检用 py 的 Python
-                #     网络栈，与壳播放器（OkHttp/IJK）不是同一栈；真 HAR 是
-                #     http/2.0，Python urllib 是 1.1。自检失败即回退交壳，
-                #     等于把「播放器能不能播」交给「Python 能不能 GET」决定。
-                #     平台策略矩阵实证：该闸门使可播格子从 4/8 降到 4/16。
-                if globals().get('WB_DIRECT_ON', True):
-                    best, _sc = _weibo_resolve(target)
-                    if best:
-                        return {"parse": 0, "playUrl": "", "url": best,
-                                "jx": 0,
-                                "header": self._wb_cdn_headers(headers),
-                                "format": 'video/mp4'}
-                    # 取不到直链：原样交壳，形态与 v9.12 一致，不更差
-                    return _wb_shell_return(target)
-                # ---- 回退开关：关 WB_DIRECT_ON 即回到旧交壳/代理形态 ----
-                if globals().get('WB_WEIBO_TO_SHELL', True):
-                    return _wb_shell_return(target)
-                best, sc = _weibo_resolve(target)
+                best, _sc = _weibo_resolve(target)
                 if best:
-                    if globals().get('WB_PROXY_ON', True):
-                        return {"parse": 0, "playUrl": "",
-                                "url": _wb_proxy_url(best, target),
-                                "jx": 0, "header": {}, "format": 'video/mp4'}
                     return {"parse": 0, "playUrl": "", "url": best,
-                            "jx": 0, "header": self._wb_cdn_headers(headers),
-                            "format": 'video/mp4'}
-                return _fallback_parse(
-                    target,
-                    "微博直链未取到（" + "；".join(_G["wb_log"][-3:]) + "）",
-                    self._fb_headers(target, headers))
+                            "jx": 0, "header": headers, "format": 'video/mp4'}
+                return _wb_shell_return(target)
 
             # ---- 主链路 ③：98 中转页 → 任意文本抠真实地址（v9.1） ----
             if _is98(target):
@@ -3846,38 +3643,3 @@ class Spider(Spider):
             pass
         return headers
 
-    # ------------------------------------------------------------------
-    def localProxy(self, param):
-        """★ v9.11：壳 /proxy?do=py&type=wb 的回吐实现。
-
-        只处理本站点明确授权的微博 CDN 目标，不做开放代理。
-        返回 [206, "video/mp4", bytes, {"Content-Range": ...}]，
-        Content-Range 与 body 长度严格一致（宿主会校验）。
-        """
-        try:
-            p = param if isinstance(param, dict) else {}
-            if str(p.get("type") or "") != "wb":
-                return [200, "video/MP2T", ""]
-            u = _wb_proxy_unb64(p.get("u"))
-            if not u.startswith("https://") or "video.weibocdn.com" not in u:
-                return [403, "text/plain", "forbidden"]
-            rng = _wb_proxy_range(p)
-            m = re.search(r"bytes=(\d+)-(\d*)", rng or "")
-            chunk = int(globals().get('WB_PROXY_CHUNK', 2 * 1024 * 1024))
-            a = int(m.group(1)) if m else 0
-            b = int(m.group(2)) if (m and m.group(2)) else a + chunk - 1
-            b = min(b, a + chunk - 1)
-            body, cr = _wb_proxy_fetch(u, a, b)
-            if not body:
-                # 签名过期/上游失败：用原始微博页重取一次直链，受控重试 1 次
-                page = _wb_proxy_unb64(p.get("p"))
-                if page.startswith("https://weibo.com/"):
-                    fresh, _sc = _weibo_resolve(page)
-                    if fresh:
-                        body, cr = _wb_proxy_fetch(fresh, a, b)
-                if not body:
-                    return [502, "text/plain", "upstream failed"]
-            return [206, "video/mp4", body,
-                    {"Content-Range": cr, "Accept-Ranges": "bytes"}]
-        except Exception:
-            return [502, "text/plain", "proxy error"]

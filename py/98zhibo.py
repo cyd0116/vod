@@ -1667,15 +1667,13 @@ def _resolve_official(target, headers):
             kind, pick = _pick_target(allu, "腾讯")
             if kind == "stream":
                 tr.append("★ 中转页内联直链: " + pick[:150])
-                return {"parse": 0, "playUrl": "", "url": pick,
-                        "jx": 0, "header": hd, "format": "video/mp4"}
+                return _play_ret(pick, hd)
             if kind == "weibo":
                 best, _sc = _weibo_resolve(pick)
                 if best:
                     hd["Referer"] = "https://weibo.com/"
                     tr.append("★ 中转页内微博正文页 → 直链: " + best[:150])
-                    return {"parse": 0, "playUrl": "", "url": best,
-                            "jx": 0, "header": hd, "format": "video/mp4"}
+                    return _play_ret(best, hd)
         except Exception as e:
             tr.append("中转页 fetch 异常: " + str(e)[:70])
 
@@ -1730,15 +1728,13 @@ def _relay_play(target, headers, flag="", depth=0):
     kind, pick = _pick_target(urls, flag)
     _G["official_trace"].append("命中类型: %s %s" % (kind, str(pick)[:140]))
     if kind == "stream":
-        return {"parse": 0, "playUrl": "", "url": pick,
-                "jx": 0, "header": hd, "format": "video/mp4"}
+        return _play_ret(pick, hd)
     if kind == "weibo":
         # ★ v9.16：与 playerContent 主链路同一形态，别在这里偷偷又造直链
         best, _sc = _weibo_resolve(pick)
         if best:
             hd["Referer"] = "https://weibo.com/"
-            return {"parse": 0, "playUrl": "", "url": best,
-                    "jx": 0, "header": hd, "format": "video/mp4"}
+            return _play_ret(best, hd)
         # 微博取流失败：把微博正文页交壳嗅探，别把 98 中转页交出去
         return _clean_shell(pick, hd)
     if kind == "official":
@@ -1983,13 +1979,30 @@ def _old_group_rank(g, urls=None):
             return i
     return len(OLD_SORT_ORDER)
 
+# ★★ v9.19 真因（12-23 17:16 logcat_hits.txt 实证）：
+#   壳 APK 把只在 native 层以字符串引用的
+#   tv/danmaku/ijk/media/player/exceptions/IjkMediaException 裁掉了。
+#   返回体 header 非空 → 壳走 IjkMediaPlayer_setDataSourceAndHeaders，
+#   抛异常时找不到该类 → ClassNotFoundException → Unable to open content
+#   → 「播放地址加载失败」，一个网络请求都发不出（6 次播放 6 次一一对应）。
+#   「原来的 py 一直能播」逻辑上必然没走这个分支，即不交 header。
+#   故交原生播放器(parse=0)的直链一律不带 header，壳走 setDataSource(url)。
+WB_PLAY_HEADER_ON = False   # True = 精确回到 v9.18（带 UA+Referer），用于 A/B
+
+def _play_ret(url, hd, fmt='video/mp4'):
+    """构造交壳原生播放器的 parse=0 返回体；默认不带 header。"""
+    r = {"parse": 0, "playUrl": "", "url": url, "jx": 0, "format": fmt}
+    if WB_PLAY_HEADER_ON:
+        r["header"] = dict(hd or {})
+    return r
+
 def _clean_shell(page, hd, prefix=""):
     """★★ 极简交壳返回：只留标准三件套，绝不写 msg。
     壳会把 playerContent 的 msg 当「播放失败原因」弹出 ⚠ 页并中断解析，
     这就是截图里「已交 OK影视 壳子解析」那行字的来源。"""
     out = {"parse": 1, "url": page, "header": hd}
     if prefix:
-        out = {"parse": 0, "url": prefix + page, "header": hd}
+        out = _play_ret(prefix + page, hd, fmt="")
 
     # ★★★ 真机「点腾讯国语没有解析名字、没播正片」的真正修复：
     #   TVBox/OK影视 里 parse=1 + jx=0(或缺 jx) = 用自身 WebView 嗅探网页，
@@ -2074,8 +2087,7 @@ def _official_to_shell(page, headers):
                 _G["parse_probe_log"] = logs
                 if direct:
                     _G["parse_used"] = "官方页→https解析直链(兼容模式)"
-                    return {"parse": 0, "url": direct, "header": hd,
-                            "format": "video/mp4"}
+                    return _play_ret(direct, hd)
         except Exception:
             _G["parse_probe_log"] = []
 
@@ -2145,12 +2157,12 @@ def _fallback_parse(page, head_note, headers):
                 _remember_parse(page, hit)
                 _G["parse_used"] = "[%d]%s 探测直链(第%d轮)" % (
                     hit, ps[hit][0], _G["parse_round"])
-                return {"parse": 0, "playUrl": "", "url": direct, "jx": 0,
-                        "header": headers, "format": "video/mp4",
-                        "msg": (head_note + " → %s，起点[%d]，命中 [%d/%d] %s。"
-                                "逐条：%s"
-                                % (how, start, hit, n, ps[hit][0],
-                                   "；".join(probe_log[:8])))}
+                r = _play_ret(direct, headers)
+                r["msg"] = (head_note + " → %s，起点[%d]，命中 [%d/%d] %s。"
+                            "逐条：%s"
+                            % (how, start, hit, n, ps[hit][0],
+                               "；".join(probe_log[:8])))
+                return r
 
             # ①b ★ 全部解析接口都超时/不可达时，默认直接交 OK影视 壳子
             #     解析，不再把解析网页地址丢给播放器（转圈/感叹号），也不停在文字页。
@@ -2165,10 +2177,11 @@ def _fallback_parse(page, head_note, headers):
                        % (n, "；".join(probe_log[:8])))
                 if PARSE_DEAD_USE_SHELL and SHELL_PARSE_FALLBACK:
                     return _shell_return(page, head_note, headers, tip)
-                return {"parse": 0, "playUrl": "",
-                        "url": "【解析接口全部不可达】请改选第一组【国语回放】，"
-                               "或在订阅 ext.parses 换成可用的 https 解析。",
-                        "header": headers, "format": "", "msg": tip}
+                r = _play_ret("【解析接口全部不可达】请改选第一组【国语回放】，"
+                              "或在订阅 ext.parses 换成可用的 https 解析。",
+                              headers, fmt="")
+                r["msg"] = tip
+                return r
         else:
             _G["parse_dead"] = False
 
@@ -2194,11 +2207,13 @@ def _fallback_parse(page, head_note, headers):
                                   for i, (nm, _u) in enumerate(ps[:6]))
                 sn = 1 if PARSE_AS_SNIFF else 0
                 tail = ("；探测：" + "；".join(probe_log[-3:])) if probe_log else ""
-                return {"parse": sn, "playUrl": "", "url": joined, "jx": sn,
-                        "header": headers, "format": "",
-                        "msg": (head_note + " → parses 兜底 [%d/%d] %s（自动轮换，"
-                                "重试会换下一条）。候选：%s。%s"
-                                % (idx, n, name, others, tail))}
+                r = {"parse": sn, "playUrl": "", "url": joined, "jx": sn,
+                     "format": "",
+                     "msg": (head_note + " → parses 兜底 [%d/%d] %s（自动轮换，"
+                             "重试会换下一条）。候选：%s。%s"
+                             % (idx, n, name, others, tail))}
+                if WB_PLAY_HEADER_ON: r["header"] = dict(headers)
+                return r
 
     # ★ 默认兜底：OK影视 壳子内置解析
     if SHELL_PARSE_FALLBACK:
@@ -2209,10 +2224,9 @@ def _fallback_parse(page, head_note, headers):
             "已默认交 OK影视 壳子内置解析。订阅 parses 没吐直链/"
             "全不可达/没配置都会走这里。想回到文字提示，把 "
             "SHELL_PARSE_FALLBACK 改 False")
-    return {"parse": 0, "playUrl": "", "url": ("【未取到直链】" + head_note +
+    return _play_ret(("【未取到直链】" + head_note +
             "。py 不内置解析：请在订阅里给本源加 ext.parses，"
-            "或把 SHELL_PARSE_FALLBACK 改成 True。"),
-            "header": headers, "format": ""}
+            "或把 SHELL_PARSE_FALLBACK 改成 True。"), headers, fmt="")
 
 
 # ======================================================================
@@ -3670,8 +3684,7 @@ class Spider(Spider):
 
             # ---- 主链路 ①：明文直链 ----
             if _stream_ok(target):
-                return {"parse": 0, "playUrl": "", "url": target,
-                        "jx": 0, "header": headers, "format": 'video/mp4'}
+                return _play_ret(target, headers)
 
             # ---- 主链路 ②：微博取 1080P 直链 → 直接交壳原生播放器 ----
             #   与「原来的 py」逐字段一致：parse=0 + 最小 UA/Referer + 直链。
@@ -3683,8 +3696,7 @@ class Spider(Spider):
                     #   （weibo-core 实测不把账号 Cookie 转发给 CDN；真 HAR 同）。
                     hd = dict(headers)
                     hd["Referer"] = "https://weibo.com/"
-                    return {"parse": 0, "playUrl": "", "url": best,
-                            "jx": 0, "header": hd, "format": 'video/mp4'}
+                    return _play_ret(best, hd)
                 return _wb_shell_return(target)
 
             # ---- 主链路 ③：98 中转页 → 任意文本抠真实地址（v9.1） ----

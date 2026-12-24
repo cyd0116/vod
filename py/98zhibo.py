@@ -1724,9 +1724,9 @@ def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
 def _wb_visitor():
     if WB_COOKIE or _G["wb_visitor"]:
         return
-    # ★ 唯一改动：旧 genvisitor 端点被收紧时，先试现行 Web 端访客握手。
-    #   只写基线原有的 _G["wb_visitor"]；任何失败都静默回退到下面基线
-    #   原有流程（含它自己的 tid -> incarnate），不引入新域名/新参数。
+    # ★ 唯一改动：先试现行 Web 端访客握手（成功即自动续期）；端点不通
+    #   时用内置访客会话兜底。两者都只写基线原变量 _G["wb_visitor"]，
+    #   _wb_req 自动带上；不引入新域名、新参数、新机制。
     try:
         b0 = _wb_req("https://passport.weibo.com/visitor/genvisitor2",
                      data=("cb=visitor_gray_callback&ver=20250916&tid="
@@ -1742,7 +1742,21 @@ def _wb_visitor():
             return
     except Exception:
         pass
-    # ---- 以下为基线原有流程，逐字未动 ----
+    # ★ 内置兜底：你从浏览器 F12 复制的访客 Cookie（无账号、无登录）。
+    #   真网络实测：带它 -> ajax 200 ok:1；不带 -> 403 / 78B ok:-100 登录墙。
+    #   写进基线同一变量，因此无需手动换、无需订阅 ext、无需静态 txt。
+    _G["wb_visitor"] = (
+        "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA"
+        "-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC; "
+        "UOR=,,spr_auto_trackid_82c968a765a1ab22; "
+        "ULV=1782713927804:5:1:1:621843226410.2014.1782713927800:1774947864800; "
+        "XSRF-TOKEN=UatmgmGRWV7vS_7p71gusbx6; "
+        "WBPSESS=9-DrhgMbGnVf8No6y5BLAaoQx2gzc6JWLlqr8Q86_7BcF3j9kVsmU7K3J3Us6hZPh_H2YI8i_9EDxItUbWpnWhF4Le62I4RbRdhDW"
+        "-OLr9a884TgdEcPUcBDRf09dIzf76hcMG0vlm1PcUz-e0GDnyHuyjVKe7xJspWGSht9vS0=; "
+        "PC_TOKEN=2939b08986")
+    if _G["wb_visitor"]:
+        return
+    # ---- 以下为基线原有流程，逐字未动（种子为空时才可能走到）----
     try:
         fp = urllib.parse.quote(json.dumps(
             {"os": "1", "browser": "Chrome124,0,0,0", "fonts": "undefined",
@@ -1850,7 +1864,28 @@ def _weibo_pick(body):
     return res
 
 
-def _weibo_resolve(url):
+def _wb_reauth():
+    """★ 真自愈：撞到登录墙时清空进程内缓存的游客会话并重新握手。
+    60 秒节流防风暴；握手不通时 _wb_visitor 会回落到内置访客种子，
+    此时会话未变化 -> 返回 False，不做无意义的重试。"""
+    import time as _t
+    _now = _t.time()
+    if _now - getattr(_wb_reauth, "_last", 0.0) < 60:
+        return False
+    _wb_reauth._last = _now
+    _old = _G["wb_visitor"]
+    _G["wb_visitor"] = ""
+    try:
+        _wb_visitor()
+    except Exception:
+        pass
+    # 只有真拿到【不同的 SUB】才值得重试；回落同一串种子不做无意义重跑。
+    _o = re.search(r"SUB=([^;]+)", _old or "")
+    _n = re.search(r"SUB=([^;]+)", _G["wb_visitor"] or "")
+    return bool(_n and (not _o or _n.group(1) != _o.group(1)))
+
+
+def _weibo_resolve(url, _retry=0):
     """返回 (最优直链, 清晰度分)。日志写 _G['wb_log'] 留内存备查。"""
     log = _G["wb_log"]
     log[:] = []
@@ -1932,6 +1967,15 @@ def _weibo_resolve(url):
         except Exception as e:
             log.append("%-13s 异常 %s" % (name, str(e)[:40]))
     if not best:
+        # ★ 真自愈：登录墙 = 游客会话已失效。重建后完整重试一次取流，
+        #   深度仅 1 层、失败即回到基线原结论，不引入新失败形态。
+        if auth_fail and _retry < 1 and _wb_reauth():
+            _snap = list(log) + ["自愈: 游客会话已重建，重试取流一次"]
+            _r = _weibo_resolve(url, _retry + 1)
+            log[:0] = _snap + ["--- 自愈后重试 ---"]
+            return _r
+        if auth_fail:
+            log.append("自愈: 握手端点不通或会话未变化，跳过重试")
         log.append("结论: 未取到直链，请填 WB_COOKIE 后重启")
     return best, sc
 

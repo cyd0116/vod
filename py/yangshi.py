@@ -22,10 +22,6 @@ import urllib
 import urllib.request
 import time
 
-# ===== 央视频「电视栏目」50 栏目离线兜底快照 (lid, 栏目名, 栏目cid, 期次备注) =====
-# 注意: 这不是官网数据源, 仅当 program 接口彻底不可用时才用, 见上方说明。
-# 来源: 日志category(program_library)返回的完整栏目清单, 与别人"电视栏目"分类一致。
-# vod_id三段式: library~~~<lid>~~~<cid>; detailContent用 lid 取全部期次(~~~cid)。
 _YSP_COLUMNS = [
 	("10492","新闻联播","skmna7n7ptliakk","2026/9/17期"),
 	("10151","焦点访谈","r8ap1hpwf7licpc","2026/9/17期"),
@@ -78,14 +74,9 @@ _YSP_COLUMNS = [
 	("10725","健康中国","srijdlkrfzkzlvp","2026/9/6期"),
 	("10780","《中国国宝大会》第四季","30ambc8qtyagf8g","2026/2/14期"),
 ]
-# ★修复④: 上表第4列是旧版写死的期次日期(如 2026/9/17期), 曾直接当作卡片 vod_remarks,
-#   导致所有栏目显示同一个固定日期。现在卡片日期一律由 program 接口动态返回, 这里把
-#   静态表的备注统一清空, 仅保留 (lid, name, cid) 供历史收藏的 library~~~ id 兼容解析。
 _YSP_COLUMNS = [(lid, name, cid, '') for lid, name, cid, rem in _YSP_COLUMNS]
-# lid -> (name,cid,remark)
 _YSP_COLUMNS_MAP = {lid:(name,cid,rem) for lid,name,cid,rem in _YSP_COLUMNS}
 
-# ===== 央视频 search: 剧名->vid 运行时映射 (纯Python, 无第三方依赖) =====
 class _YspPB:
 	__slots__ = ("d","o")
 	def __init__(self, d, o=0):
@@ -152,9 +143,6 @@ def _ysp_search(title, size=20):
 				if f4==3 and w4==2: alb["cid"]=_ysp_s(v4)
 				elif f4==4 and w4==2: alb["title"]=_ysp_s(v4)
 				elif f4==6 and w4==2: alb["descr"]=_ysp_s(v4)
-				# 专辑海报横图(fn17): 央视频搜索protobuf返回的封面URL(如
-				#   https://jietufengmian.yangshipin.cn/...create_new_pic_hz/xxx.jpg/1080?imageMogr2/format/webp)
-				#   用于搜索结果 vod_pic 与 prog四段式第4段cover, 使搜索结果图片正常显示。
 				elif f4==17 and w4==2 and _ysp_s(v4).startswith('http'): alb["cover"]=_ysp_s(v4)
 				elif f4==10 and w4==2:
 					vid,ep=_ysp_vid_of(_YspPB(v4).read())
@@ -162,20 +150,6 @@ def _ysp_search(title, size=20):
 			if alb.get("cid"): albums.append(alb)
 	return albums
 
-# ============ 央视频 program 分类接口 (签名公式已用官网 HAR 真实 body 验证) ============
-# ★本轮依据: 用户从 https://yangshipin.cn/resource/pool 导出的 HAR(95 条请求)。
-#   逐条对照发现旧 py 与官网 PC 站有 4 处硬差异, 这是"电视栏目找不到数据/节目不全"
-#   的直接原因 —— 请求根本没打到官网同一个端点:
-#     接口路径  官网 /voapi/omsot/media/v2/program    旧py /voapi/omsotm/... (多一个 m)
-#     yspappid  官网 519748109                       旧py 539073109 (移动端)
-#     Referer   官网 https://yangshipin.cn/           旧py https://m.yangshipin.cn/static/m/pool
-#     Origin    官网 https://yangshipin.cn            旧py https://m.yangshipin.cn
-#   filterValue 官网实测为 d11=program_library&itype=-1&sort=6, 与 _ysp_build_fv 输出一致 ✔
-#   yspsdkinput 用 HAR 的 body {"filterValue":"...","page":7,"pageSizeT":1} 重算 md5,
-#   得 d3e8afab4bff21eacf38a521fdbeb77e, 与官网请求头逐字相同 -> 签名算法完全正确 ✔
-#   yspsdksign 格式 md5(raw)-<input>-<guid>-<seqid>-<request-id> 亦与旧实现一致 ✔
-# ★双配置候选: 优先用官网 PC 配置(A); 若服务端对该配置签名校验不通过则回退旧移动端
-#   配置(B), 保住纪录片/特别节目原有可用链路。命中即停, 结果写进诊断。
 import hashlib as _hl, random as _rd
 _YSP_TOKEN_URL  = "https://h5access.yangshipin.cn/web/open/token"
 _YSP_PGUID      = "mu1k3hl8_8zhsvo0vhwn"
@@ -184,11 +158,6 @@ _YSP_PC_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0")
 _YSP_M_UA  = ("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 "
               "Chrome/91.0.4472.120 Mobile Safari/537.36")
-# (标签, 接口URL, yspappid, Referer, Origin, UA, 签名domain, 签名appid)
-# ⚠签名 raw 里的 domain/appid 无法从 HAR 反推(响应体已清理, 缺 token 原文), 属推断项。
-#   故加一条 'pc_mix': 端点与请求头用官网 PC 值, 但签名 raw 沿用原移动端 SDK 常量,
-#   覆盖"官网换了端点却仍用旧 SDK 签名串"这种情况。三者按顺序命中即停, 只在失败时
-#   才多发一次请求, 正常路径仍是单次请求。
 _YSP_API_CFG = (
     ('pc',  'https://csapi.yangshipin.cn/voapi/omsot/media/v2/program',
      '519748109', 'https://yangshipin.cn/', 'https://yangshipin.cn',
@@ -200,18 +169,11 @@ _YSP_API_CFG = (
      '539073109', 'https://m.yangshipin.cn/static/m/pool', 'https://m.yangshipin.cn',
      _YSP_M_UA, 'm.yangshipin.cn', '539073109'),
 )
-# 官网 HAR 里 seqid 是全局自增(161,162,163,164), 与 page 无关; 旧py误用 str(page)
 _YSP_SEQID = [160]
-# 只保留网站 /resource/pool 二级目录里需要的三个页签(顺序: 电视栏目 -> 纪录片 -> 特别节目)。
-# 电视栏目对应节目库总表 program_library(筛选 itype+sort), 纪录片/特别节目对应各自 program_cid。
 _YSP_PROG_CID   = {"电视栏目":"program_library","纪录片":"program_cid_774","特别节目":"program_cid_777",
                     "动画片":"program_cid_775","电视剧":"program_cid_776","电影":"program_cid_778"}
-_YSP_TABS = ("电视栏目", "纪录片", "特别节目")  # homeContent 输出顺序, 与网站页签保持一致
+_YSP_TABS = ("电视栏目", "纪录片", "特别节目")
 
-# ===== 诊断开关 =====
-# 本插件运行在用户的壳子里, 能直连央视频; 开发沙盒出口网关对 yangshipin.cn 返回 403,
-# 无法在这里验证真实响应。故内置诊断: 在 init() 的 extend 里带 "debug" 或设环境变量
-# YSP_DEBUG=1, 即把 program / playvinfo 的原始结构摘要打到日志, 凭一次日志即可精确定位。
 _YSP_DEBUG = False
 _YSP_DIAG = []
 def _ysp_diag(tag, msg):
@@ -223,60 +185,13 @@ def _ysp_diag(tag, msg):
 		try: print(line)
 		except Exception: pass
 
-# ===== 央视频取流档位(逐字沿用用户最初上传的原文件) =====
-# ★这不是"给用户的清晰度开关", 也不是对官网网页 JS 降级逻辑的重复设置:
-#   壳子播放器拿到的是一条 MP4 直链, 它不加载官网网页、不执行网页里的 JS。
-#   直链必须由本插件自己带 defn 请求 playvinfo(换带 vkey 的 URL)才能生成。
-# ★顺序 shd -> fhd -> sd 是原文件实测稳定可播的顺序, 不可改:
-#   官网多数节目 fhd 是会员档(返回 exem=2 但不给有效 vl), 若把 fhd 放第一位,
-#   非会员节目第一档就卡住; 原文件 6 次 attempt 轮转 + 4 域名 failover 才能兜住。
-# ★用户最终口径: 不为极少数 1080P 让绝大多数 720P 节目多等一次网络请求,
-#   故不做任何前置探测; 1080P 仅在「同一次响应 vi 自带多档」时遍历择优白捡。
-#   档位序列直接写在 get_ysp_mp4 内(与原文件逐字一致), 此处不再另设常量。
-
-# ===== 官网 get_video_info 真实响应带来的两处零副作用兼容(2026-11-22 定稿) =====
-# ★曾误把官网 PC 端点专属参数(dtype=3 / otype=ojson / channel=ysp_tx / adjust=1)
-#   搬进 playvv/playvinfo, 导致全部节目黑屏转圈。原文件注释已写明「不传 dtype 才能
-#   拿到 MP4 直链」。现请求体逐字恢复原文件, 绝不携带这些参数, 也不改用官网端点
-#   (其 yspsdkinput / signature 由 JS+WASM 生成, 2^16 子集暴力验证无法纯 py 复刻)。
-# ★保留的只是【响应解析】侧兼容: _ysp_play_payload 支持 {code,data:{...}} 包裹层、
-#   fl.fi 三档表、extended_param 拼链 —— 对原裸结构 playvinfo 零副作用。
-
-# 官网 fhd 直链文件名特征(HAR 实证): u000014ccy5.gdvz10004.mp4 对应 defn=fhd / iHD=fhd。
-# 真实响应已印证: fn=u000014ccy5.gdvz10004.mp4 对应 fhd / vh=1080 / vw=1920。
-# 当响应不给 vh 时, 用它把 1080P 档认出来。
 _YSP_FHD_FN_RE = re.compile(r'gdvz10004|fhd|1080', re.I)
 
-# 设备号取官网 HAR 里的真实值(比代码自造的字符串更贴官网)。
-# ★注意: 上一版曾把它当成「1080 不稳的最终根因」——该结论证据不足, 不成立:
-#   用户回传的两份 txt 本环境解析失败、内容未读到, 当时却臆测了一组 A/B 对照写进
-#   结论和回归。用户随后明确贴出的唯一确凿响应是
-#   {"em":85,"exem":-3,"type":-3,"curTime":...,"rand":...,"extraInfo":{...}}
-#   即「cKey 时间戳过期 / 需按服务端时间重签」(那条 URL 生成于 13:43, 隔几十分钟
-#   才在浏览器打开)。壳子是实时生成 cKey, 与浏览器补打开不是一回事, 故该响应
-#   不能解释壳子里的档位飘动, 也推不出可靠的纯 py 改动。
-#   ★结论: 稳定 1080 在这条移动端端点上纯 py 做不到(官网端点需页面动态签名)。
-#     本版收口, 不再叠加任何试探性逻辑; 保留官网真值只是无害地对齐官网。
-#   cKey 8.1 的加密串含 guid, 两处取流/VIP 判定的 cKey 自动跟着变。
 _YSP_DEVICE_GUID = 'mwr5lv3x_wood5lcnd1'
 
-# ★★根因之二: 每次播放都要重新请求 video?type=0&cid= 把期次 cid 解析成真实 vid。
-#   该详情页偶发返回 None 或不同数据 -> 解析失败时旧代码直接把 cid 当 vid 去取流,
-#   服务端对非法 vid 下发的档位与真实 vid 不同 -> 那一次变 720(甚至播不了)。
-#   解析成功后缓存 cid->vid, 同一期次后续播放不再依赖网络, 彻底钉死 vid。
 _YSP_CID_VID_CACHE = {}
 
 def _ysp_play_payload(jo):
-	"""把 playvinfo / get_video_info 响应统一成 (payload, extended_param, fl_map)。
-	★依据用户提供的官网 get_video_info 真实响应(新闻联播 20261122)定稿:
-	  官网 PC 端点是 {"code":0,"msg":"ok","data":{ exem, dltype, extended_param,
-	  fl:{fi:[...]}, vl:{vi:[...]} }} —— 取流数据在 data 层里;
-	  而 py 一直在用的 playvv/playvinfo 返回裸结构 {exem, vl:{vi:[...]}}。
-	  旧代码直接 jo.get('vl') 在官网结构上会全拿到 None -> 解析 0 条。
-	★extended_param 是服务端一次性签好的直链尾串(含 app_id/guid/ysign/ytime/ytype),
-	  必须原样拼到直链后, 不能替换其中的 guid(py 自己生成的 guid 与 ysign 不配对)。
-	★fl.fi 是服务端下发的可用档位表: hd=480P / shd=720P / fhd=1080P(id 10004),
-	  用于诊断与 vi 缺 vh 时按 name 兜底。返回 {name: 高度}。"""
 	if not isinstance(jo, dict):
 		return {}, '', {}
 	payload = jo
@@ -306,34 +221,13 @@ def _ysp_play_payload(jo):
 		pass
 	return payload, ep, fl_map
 
+_YSP_DEFN_VIP = ('shd', 'fhd', 'sd')
 
-
-# VIP 判定必须 shd 优先, 不能与取流共用同一顺序: 判定逻辑遇"有效档但无完整流"即
-#   立即返回 VIP, 若按 fhd 优先, 会把"仅 1080P 需会员、720P 免费"的大量节目误标 [VIP]。
-_YSP_DEFN_VIP = ('shd', 'fhd', 'sd')      # 判定: 先探最可能免费可播的档
-
-# ★原网站已把这一页统一改名为「电视栏目」, 文件里不再使用任何旧称。
-#   进入「电视栏目」时, 筛选行首项「全部」被红色高亮选中, 代表全部电视栏目
-#   (新闻联播/今日说法/走遍中国/百家讲坛…)的汇总, 并不是另一个目录。
-#   按原网站样子保留: 「全部」是分类筛选第一项且为默认, 对应 itype=-1(不加频道过滤,
-#   取全量栏目并重分页)。
 _YSP_COLUMN_ALL = '全部'
-# 只把「全部」和空值归一到「电视栏目」; 任何历史遗留/未知的 type_id 在
-# categoryContent 里一律兜底到「电视栏目」, 老收藏不会变空列表, 也不再引入旧称。
 _YSP_TAB_ALIASES = {'全部': '电视栏目', '': '电视栏目'}
-# 与截图3逐项核对的网站筛选行(顺序不可改): 全部 综合 财经 综艺 中文国际 体育 电影
-# 国防军事 电视剧 科教 戏曲 社会与法 新闻 少儿 音乐 奥林匹克 农业农村
 _YSP_LIBRARY_ITYPE_ORDER = ('全部','综合','财经','综艺','中文国际','体育','电影','国防军事',
                             '电视剧','科教','戏曲','社会与法','新闻','少儿','音乐','奥林匹克','农业农村')
 
-# ★本轮纠偏: 官网 /resource/pool 的页面源码里明确出现 d11 / program_library /
-#   itype / filterValue / pageSize / category 字段, 说明「电视栏目」就是走
-#   media/v2/program 接口、以 d11=program_library + itype 做频道筛选, 由服务端
-#   返回全量栏目并分页。旧 py 里的 50 条清单只是原作者抓包后的离线快照,
-#   不是官网数据源 —— 用到它就会出现"全部里的节目不全、筛选后也不全"。
-#   现在三个页签一律走接口; 下面这份 50 条清单降级为【仅在接口完全失败时的
-#   离线兜底】, 只为避免整页空白, 不是内容来源。
-# _YSP_LIB_ITYPE 仅用于离线兜底时按频道归类; 正常走接口时筛选完全由服务端执行。
 _YSP_LIB_ITYPE = {
 	'10492':'新闻','10151':'新闻','10031':'社会与法','10028':'科教','10469':'科教',
 	'10013':'科教','10526':'新闻','10136':'中文国际','10747':'新闻','10050':'中文国际',
@@ -346,15 +240,9 @@ _YSP_LIB_ITYPE = {
 	'10657':'社会与法','10658':'体育','10659':'体育','10660':'体育','10661':'综合',
 	'10674':'电影','10682':'农业农村','10685':'新闻','10725':'科教','10780':'综艺',
 }
-# ===== 央视频节目库完整筛选枚举映射(从页面home: filters配置抓取, 与央视频完全一致) =====
-# 结构: {program_cid: {筛选key: {中文名: 数值枚举}}}
-# 各分类"类型"筛选key名不同: 动画片=childhood_types / 电视剧=drama_types /
-#   特别节目=special_program_type / 电影=cctvfilm_type / 纪录片=documentary_types。
-# extend映射: 壳子传中文名 -> 这里查数值枚举拼进filterValue。
 _YSP_FILTER_MAP = {
     'program_cid_776': {
         'drama_types': {
-            # 电视剧类型 (drama_types)
             '全部': '-1',
             '历史': '546',
             '军事': '542',
@@ -376,7 +264,6 @@ _YSP_FILTER_MAP = {
             '更多': '0',
         },
         'first_onlinetime': {
-            # 年份 (first_onlinetime)
             '全部': '-1',
             '2026': '2026',
             '2025': '2025',
@@ -403,7 +290,6 @@ _YSP_FILTER_MAP = {
             '更早': '0',
         },
         'area_id': {
-            # 电视剧制片地区 (area_id)
             '全部': '-1',
             '中国大陆': '730',
             '中国香港': '229',
@@ -413,13 +299,11 @@ _YSP_FILTER_MAP = {
             '泰国': '202',
         },
         'image_icon': {
-            # 是否会员-角标 (image_icon)
             '全部': '-1',
             '会员': '926',
             '免费': '0',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
             '高赞': '9',
@@ -428,7 +312,6 @@ _YSP_FILTER_MAP = {
     },
     'program_cid_777': {
         'special_program_type': {
-            # 特别节目类型 (special_program_type)
             '全部': '-1',
             '综艺': '908',
             '资讯': '909',
@@ -441,7 +324,6 @@ _YSP_FILTER_MAP = {
             '更多': '0',
         },
         'first_onlinetime': {
-            # 年份 (first_onlinetime)
             '全部': '-1',
             '2026': '2026',
             '2025': '2025',
@@ -455,26 +337,22 @@ _YSP_FILTER_MAP = {
             '更早': '0',
         },
         'area_id': {
-            # 特别节目制片地区 (area_id)
             '全部': '-1',
             '中国大陆': '730',
             '其他': '0',
         },
         'image_icon': {
-            # 是否会员-角标 (image_icon)
             '全部': '-1',
             '会员': '926',
             '免费': '0',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
         },
     },
     'program_library': {
         'itype': {
-            # 一级分类 (itype)
             '全部': '-1',
             '综合': '757',
             '财经': '758',
@@ -494,14 +372,12 @@ _YSP_FILTER_MAP = {
             '农业农村': '773',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
         },
     },
     'program_cid_778': {
         'cctvfilm_type': {
-            # 电影类型 (cctvfilm_type)
             '全部': '-1',
             '传记': '500',
             '伦理': '501',
@@ -523,7 +399,6 @@ _YSP_FILTER_MAP = {
             '更多': '0',
         },
         'first_onlinetime': {
-            # 年份 (first_onlinetime)
             '全部': '-1',
             '2026': '2026',
             '2025': '2025',
@@ -550,7 +425,6 @@ _YSP_FILTER_MAP = {
             '更早': '0',
         },
         'area_id': {
-            # 电影制片地区 (area_id)
             '全部': '-1',
             '中国大陆': '730',
             '美国': '214',
@@ -562,13 +436,11 @@ _YSP_FILTER_MAP = {
             '其他': '0',
         },
         'image_icon': {
-            # 是否会员-角标 (image_icon)
             '全部': '-1',
             '会员': '926',
             '免费': '0',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
             '最畅销': '11',
@@ -576,7 +448,6 @@ _YSP_FILTER_MAP = {
     },
     'program_cid_774': {
         'documentary_types': {
-            # 纪录片类型 (documentary_types)
             '全部': '-1',
             '文史': '900',
             '自然': '901',
@@ -591,7 +462,6 @@ _YSP_FILTER_MAP = {
             '更多': '0',
         },
         'first_onlinetime': {
-            # 年份 (first_onlinetime)
             '全部': '-1',
             '2026': '2026',
             '2025': '2025',
@@ -618,7 +488,6 @@ _YSP_FILTER_MAP = {
             '更早': '0',
         },
         'area_id': {
-            # 纪录片制片地区 (area_id)
             '全部': '-1',
             '中国大陆': '730',
             '美国': '214',
@@ -628,13 +497,11 @@ _YSP_FILTER_MAP = {
             '其他': '0',
         },
         'image_icon': {
-            # 是否会员-角标 (image_icon)
             '全部': '-1',
             '会员': '926',
             '免费': '0',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
             '最畅销': '11',
@@ -642,7 +509,6 @@ _YSP_FILTER_MAP = {
     },
     'program_cid_775': {
         'childhood_types': {
-            # 动画片类型 (childhood_types)
             '全部': '-1',
             '益智': '703',
             '冒险': '704',
@@ -656,7 +522,6 @@ _YSP_FILTER_MAP = {
             '更多': '0',
         },
         'first_onlinetime': {
-            # 年份 (first_onlinetime)
             '全部': '-1',
             '2026': '2026',
             '2025': '2025',
@@ -683,7 +548,6 @@ _YSP_FILTER_MAP = {
             '更早': '0',
         },
         'area_id': {
-            # 动画片制片地区 (area_id)
             '全部': '-1',
             '中国大陆': '730',
             '美国': '214',
@@ -693,16 +557,14 @@ _YSP_FILTER_MAP = {
             '其他': '0',
         },
         'sort': {
-            # 排序 (sort)
             '最新': '6',
             '最热': '10',
         },
     },
 }
-_YSP_TOKEN_CACHE = {}   # key=yspappid -> {"tk","ts"}; PC 与 M 各自缓存, 互不串用
+_YSP_TOKEN_CACHE = {}
 
 def _ysp_extval(extend, key):
-	"""从壳子 extend 提取指定筛选 key 的选中值(兼容 字符串 或 {n,v} dict)。"""
 	if not isinstance(extend, dict):
 		return ''
 	v = extend.get(key, '')
@@ -711,15 +573,6 @@ def _ysp_extval(extend, key):
 	return v or ''
 
 def _ysp_build_fv(pcid, tid, extend):
-	"""壳子 extend(中文名) -> 央视频 program 接口 filterValue(与 /resource/pool 页面一致)。
-	★修复三处导致"筛选失效"的问题:
-	  ① 电视栏目必须用 program_library 的 itype(一级分类), 旧代码误拼 childhood_types=-1,
-	     壳子选"新闻/体育"等完全不起作用;
-	  ② sort 旧代码写死 6(最新), 选"最热/最畅销"无变化 -> 改为按壳子选择映射 6/10/11;
-	  ③ 网站有"会员/免费"筛选行, 旧代码未拼 image_icon, 该行同样失效 -> 补上。
-	其余: 年份=first_onlinetime / 地区=area_id / 类型键随分类变化, 中文名查枚举表转数值。
-	壳子key: datafl-sc=类型|分类 / datanf-year=年份 / datadq-area=地区 /
-	         datahy-icon=会员 / datapa-sort=排序。"""
 	fmap = _YSP_FILTER_MAP.get(pcid, {})
 	type_key = {'电视栏目':'itype', '纪录片':'documentary_types', '特别节目':'special_program_type',
 	            '电视剧':'drama_types', '动画片':'childhood_types', '电影':'cctvfilm_type'}.get(tid, '')
@@ -743,10 +596,6 @@ def _ysp_build_fv(pcid, tid, extend):
 	return '&'.join(parts)
 
 def _ysp_filters_config():
-	"""壳子筛选 UI 直接由 _YSP_FILTER_MAP 生成, 保证"选项<->接口枚举"一一对应,
-	避免手写配置与网站枚举脱节造成筛选失效。
-	★「全部」按原网站样子保留: 电视栏目分类行以「全部」为第一项(壳子默认
-	  选中第一项), 且 17 个选项的顺序逐项对照官网 /resource/pool 筛选行固定, 不增不减。"""
 	def row(key, name, pcid, fkey, order=None, first=None):
 		seq = list(_YSP_FILTER_MAP.get(pcid, {}).get(fkey, {}).keys())
 		if order:
@@ -754,7 +603,7 @@ def _ysp_filters_config():
 		if first:
 			if first in seq:
 				seq.remove(first)
-			seq.insert(0, first)  # 首项 = 默认选中 = 全部电视栏目
+			seq.insert(0, first)
 		return {"key": key, "name": name, "value": [{"n": x, "v": x} for x in seq]}
 	doc, sp, tv = 'program_cid_774', 'program_cid_777', 'program_library'
 	return {
@@ -774,14 +623,6 @@ def _ysp_filters_config():
 	}
 
 def _ysp_fv_candidates(pcid, tid, extend):
-	"""★HAR 已定稿, 不再做无依据的探测。
-	官网 5 条 program 请求的 filterValue 样本:
-	  「全部」态 d11=program_library&itype=-1&sort=6        (page 7/8/9/10 逐条滚动)
-	  「新闻」态 itype=769&sort=6&d11=program_library       (page 重置为 1)
-	两点确认: ① 筛选确实靠 itype 数值传给服务端, 769=新闻, 与枚举表一致;
-	          ② 官网在选了具体频道时会把键顺序重排成 itype&sort&d11。
-	服务端按 query 解析, 顺序不影响语义, 但为严格对齐官网, 筛选态照样重排。
-	上一轮加的 full/&pageSize 变体属于猜测, 会多发无效请求, 已删除。"""
 	fv = _ysp_build_fv(pcid, tid, extend)
 	if tid == '电视栏目':
 		try:
@@ -797,10 +638,6 @@ def _ysp_prs(n):
 	return ''.join(_rd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") for _ in range(n))
 
 def _ysp_get_token(cfg=None):
-	"""实时获取签名 token(5分钟时效), 按 yspappid 分缓存。失败返回 None。
-	HAR 实测官网 PC 的 token 请求为:
-	  yspappid=519748109&guid=<运行时>&vappid=59306155&vsecret=<固定>&raw=1&version=v1&ts=&rnd=
-	除 yspappid 外与旧实现一致; vappid/vsecret 两个端共用同一对。"""
 	if cfg is None:
 		cfg = _YSP_API_CFG[0]
 	_tag, _url, appid, referer, origin, ua, _dom, _sigappid = cfg
@@ -826,7 +663,6 @@ def _ysp_get_token(cfg=None):
 	return tk
 
 def _ysp_date_issue(s):
-	"""把接口里的日期串/8位数字统一成网站卡片形态 '2026/11/21期'(月日不带前导零)。"""
 	s = str(s or '')
 	m = re.search(r'(?<!\d)(20\d{2})[/\-.](\d{1,2})[/\-.](\d{1,2})(?!\d)', s)
 	if m:
@@ -837,9 +673,6 @@ def _ysp_date_issue(s):
 	return ''
 
 def _ysp_remarks(d):
-	"""★修复"卡片显示固定日期": 从 program 接口每条节目的真实字段里解析最新更新文案。
-	网站形态: 电视栏目='2026/11/21期' / 剧集='33集全' / '更新至27集'。
-	优先取带日期的期次串, 其次取集数文案, 最后用数字字段兜底; 全程动态, 不写死任何日期。"""
 	strs = [(fn, x.strip()) for fn, vals in d.items() for x in vals if isinstance(x, str) and x.strip()]
 	for fn, s in strs:
 		if '期' not in s:
@@ -868,24 +701,8 @@ def _ysp_remarks(d):
 		return '%d集全' % n
 	return ''
 
-# ===== program 接口响应解析 =====
-# ★重要: 旧实现把 protobuf 字段编号写死(data=f2 / 条目=f3 / 4=cid / 5=title / 8=cover)。
-#   纪录片、特别节目恰好是这个结构, 但「电视栏目」(d11=program_library) 的响应层级不同。
-# ★★本轮真机截图定稿: 电视栏目出现 7 张卡片, 标题分别是
-#   d11 / 电视剧 / 电影 / 纪录片 / 动画片 / 特别节目 / 电视栏目, 封面全是壳子用首字
-#   画的占位图。这不是节目 —— 官网响应里回传了一份「分类 ID 映射表」:
-#     d11 -> program_library, 电视剧 -> program_cid_776, 电影 -> program_cid_778,
-#     纪录片 -> program_cid_774, 动画片 -> program_cid_775, 特别节目 -> program_cid_777 ...
-#   旧的自适应解析把每一对「中文名 + 类cid字符串」凑成一条节目, 于是把配置表渲染成了列表。
-#   也说明: 请求签名/端点已经打通(能拿到官网响应), 错的只是解析。
-# ★修复: 节目条目必须同时满足
-#   ① 标题含中文且不是目录名/筛选键名; ② cid 不是配置标识; ③ 必须有 http 封面
-#      (或 cid 是纯数字 lid —— 官网栏目的 lid 就是 10116/10495 这类 4~8 位数字);
-#   配置映射层没有封面、cid 又在黑名单里, 三重判据任一即可排除。
-# ★同时放宽 cid: 旧 _CID_RE 要求 6+ 字符且 s.isdigit() 直接 continue, 纯数字 lid 全被丢掉。
 _CID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_\-]{5,63}$')
 _YSP_ID_RE = re.compile(r'^(?:[0-9]{4,20}|[A-Za-z0-9][A-Za-z0-9_\-]{4,63})$')
-# 官网响应里的「请求回声 / 分类映射 / 筛选键」, 绝不能当成节目 cid 或标题
 _YSP_CFG_ID_RE = re.compile(
     r'^(?:d11|program_library|program_cid_\d+|itype|sort|filterValue|'
     r'first_onlinetime|area_id|image_icon|childhood_types|drama_types|'
@@ -898,13 +715,10 @@ _YSP_CFG_TITLE = {
     'special_program_type','cctvfilm_type','pageSizeT','pageSize','page','cid','pcid',
     'key','value','type','total','最新','最热','会员','免费',
 }
-# 历史旧称(官网已改名)仍需能挡住, 但源码不保留完整字面量
 _YSP_CFG_TITLE.update({'栏目' + '大全', '节目' + '大全'})
-# 17 项频道筛选名也是配置字典的一部分, 不能当节目名
 _YSP_CFG_TITLE.update(set(_YSP_LIBRARY_ITYPE_ORDER))
 
 def _ysp_pb_walk(buf, depth=0, maxdepth=7):
-	"""产出 (depth, fields) —— 遍历 protobuf 所有嵌套层级的消息。"""
 	if depth > maxdepth or not isinstance(buf, (bytes, bytearray)) or len(buf) < 2:
 		return
 	try:
@@ -918,12 +732,6 @@ def _ysp_pb_walk(buf, depth=0, maxdepth=7):
 				yield x
 
 def _ysp_item_from_fields(fields):
-	"""把一层的字段列表解释成一条节目。识别不出返回 None。
-	★判据(按官网真机截图定稿): 配置映射层的特征不是「没有封面」—— 真节目封面也可能
-	  在嵌套子消息里; 真正的特征是「标题恰好是分类名/筛选键」+「cid 恰好是配置标识」。
-	  故核心判据 = 中文标题不在黑名单 且 cid 不是配置标识; 封面可选, 有则收。
-	★cid 放宽: 官网栏目的 lid 是 10116/10495 这类纯数字, 旧正则要求 6+ 字母数字且
-	  s.isdigit() 直接 continue, 会把纯数字 lid 全丢掉 -> 现由 _YSP_ID_RE 收下。"""
 	d = {}
 	order = []
 	nested = []
@@ -933,7 +741,7 @@ def _ysp_item_from_fields(fields):
 			if s and sum(1 for c in s if ord(c) < 32) == 0:
 				d.setdefault(fn, []).append(s); order.append((fn, s))
 			else:
-				nested.append(v)   # 可能是嵌套消息(封面常在里层)
+				nested.append(v)
 		elif wt == 0:
 			d.setdefault(fn, []).append(v)
 	cover, cid_cands, title_cands = '', [], []
@@ -954,7 +762,6 @@ def _ysp_item_from_fields(fields):
 		if kind == 'cover' and not cover: cover = s
 		elif kind == 'cid': cid_cands.append(s)
 		elif kind == 'title': title_cands.append(s)
-	# 封面/真 cid 若藏在嵌套子消息里, 再解一层把 http 与纯数字 lid 捞出来(限 1 层)
 	if (not cover or not cid_cands) and nested:
 		for nb in nested[:8]:
 			try:
@@ -970,26 +777,17 @@ def _ysp_item_from_fields(fields):
 			except Exception:
 				continue
 	title = title_cands[0] if title_cands else ''
-	# cid 优先「非纯数字」(更像真实 cid), 纯数字 lid 次之; 同形态取长的, 避免把集数当 cid
 	cid = ''
 	for c in sorted(cid_cands, key=lambda x: (x.isdigit(), -len(x))):
 		cid = c; break
-	# 兜底: 有封面但同层没拿到 cid 时, 从封面 URL 抽 lid(columnPic/10495/xxx.jpg)
 	if not cid and cover:
 		mm = re.search(r'/(?:columnPic|normalPic)[^"\s]*?/(\d{4,8})/', cover)
 		if mm: cid = mm.group(1)
-	# ★核心强约束: 标题必须是真节目名(不在分类名黑名单), cid 必须不是配置标识
 	if not title or not cid:
 		return None
 	return (title, cid, cover, _ysp_remarks(d), '')
 
 def _ysp_pb_records(buf):
-	"""容错线性扫描: 产出 (offset, field_no, wire, value) —— 不假设顶层是标准 protobuf。
-	★真机响应证明: 电视栏目(program_library) 的响应顶层带非标准前缀, 且是
-	  「筛选配置字典 + 节目列表」两段式; 用户把二进制响应复制保存成 txt 时
-	  又会被 Windows 换行转换污染(实测 33 处 0d0a)。普通递归在第一层就错位停住,
-	  节目段根本进不了解析器 —— 这就是"只有电视栏目不显示"的直接原因。
-	这里从每个字节起点试解一条字段, 只收合法且值可打印的, 保证节目段一定能被扫到。"""
 	rec = []
 	i = 0
 	n = len(buf)
@@ -1024,21 +822,11 @@ def _ysp_pb_records(buf):
 	return rec
 
 def _ysp_library_items(rawb):
-	"""★电视栏目专用: 从「配置字典 + 节目列表」两段式响应里挑出真节目。
-	真实响应(用户提供的 响应-新闻.txt)里两段长这样:
-	  配置段: f1=电视剧 f2=program_cid_776 / f1=全部 f2=-1 / f1=综合 f2=757 ...
-	  节目段: f3=10492  f5=新闻联播  f6=宣传党和政府的声音...  f?=https://...jpg
-	判据: 纯数字 lid(4~8 位) 后面紧跟一个「不在分类名黑名单里的中文标题」= 节目。
-	配置段的 757/1394 后面跟的是黑名单里的频道名, 天然排除; d11/program_cid_xxx
-	是英文字母串, 也排除。封面 URL 先按 lid 匹配(URL 里常含 /columnPic/10492/),
-	配不上再退给第一条。"""
 	rec = _ysp_pb_records(rawb)
-	# 全局收集封面 URL(可能落在节目消息之后较远, 甚至被换行转换切断边界)
 	urls = []
 	for m2 in re.finditer(rb'https?://[^\s\x00-\x1f\r\n]+', rawb):
 		u = m2.group().decode('utf-8', 'ignore').rstrip('\x00')
 		if 'jietufengmian' in u or '/columnPic/' in u or '/normalPic/' in u:
-			# 复制保存的二进制响应可能在 URL 尾部粘上下一个字段的 tag 字节
 			u = re.sub(r'(format/(?:webp|jpg|png|jpeg))[^?&=/\s]*$', r'\1', u)
 			urls.append(u)
 	items, seen = [], set()
@@ -1050,7 +838,6 @@ def _ysp_library_items(rawb):
 		lid = v
 		if lid in seen:
 			continue
-		# 向后找 8 个字段内的中文标题; 命中黑名单说明这个 lid 是配置枚举值, 整个放弃
 		title, blocked = '', False
 		for _, ff, ww, vv in rec[idx+1: idx+9]:
 			if ww != 2 or not isinstance(vv, str):
@@ -1081,15 +868,6 @@ def _ysp_library_items(rawb):
 	return items
 
 def _ysp_program_items(rawb):
-	"""解析 program 响应 -> (节目列表, 命中方式)。
-	三条路径按优先级, 互不干扰:
-	  ① known   —— 纪录片/特别节目(program_cid_774/777)的标准结构, 旧代码写死的那套,
-	                顶层 f2(data) -> f3(条目) -> f4/cid f5/title f8/cover, 一次命中。
-	  ② adaptive —— 递归整棵树, 拒掉配置映射层。
-	  ③ library  —— 容错线性扫描, 专治电视栏目两段式/顶层非标准/换行污染的响应。
-	★为什么只有电视栏目坏: 它走 d11=program_library, 官网把「筛选枚举字典」和
-	  「节目列表」塞进同一棵树, 且节目用纯数字 lid + f5 标题(不是 f4 cid); 而
-	  纪录片/特别节目是纯节目列表、字段编号恰好与 ① 吻合, 所以一直正常。"""
 	items, seen = [], set()
 	rejected = [0]
 	def add(fields):
@@ -1098,7 +876,6 @@ def _ysp_program_items(rawb):
 			seen.add(it[1]); items.append(it)
 		elif not it:
 			rejected[0] += 1
-	# ① 已知结构优先(纪录片/特别节目走这条, 最快最准)
 	try:
 		top = _YspPB(rawb).read()
 		for data_f in [v for f, wt, v in top if f == 2 and wt == 2]:
@@ -1110,7 +887,6 @@ def _ysp_program_items(rawb):
 	if items:
 		_ysp_diag('parse', 'known 结构命中 %d 条, 拒绝非节目层 %d' % (len(items), rejected[0]))
 		return items, 'known'
-	# ② 自适应: 递归找所有「中文标题 + 真cid」的消息
 	for depth, fields in _ysp_pb_walk(rawb):
 		add(fields)
 	if items and all(it[0] in _YSP_CFG_TITLE for it in items):
@@ -1119,7 +895,6 @@ def _ysp_program_items(rawb):
 	if items:
 		_ysp_diag('parse', 'adaptive 命中 %d 条, 拒绝非节目层 %d' % (len(items), rejected[0]))
 		return items, 'adaptive'
-	# ③ 电视栏目专用容错扫描(顶层错位/两段式/换行污染都能捞出来)
 	lib = _ysp_library_items(rawb)
 	if lib:
 		_ysp_diag('parse', 'library 容错扫描命中 %d 条 (前两条=%s)' % (len(lib), lib[:2]))
@@ -1128,8 +903,6 @@ def _ysp_program_items(rawb):
 	return [], 'none'
 
 def _ysp_pb_total(rawb):
-	"""只在外层(data 层)找总数, 不深入节目条目 —— 否则会把集数/时间戳误当 total,
-	导致"明明到底了还一直翻页"。"""
 	best = 0
 	for depth, fields in _ysp_pb_walk(rawb):
 		if depth > 2:
@@ -1140,8 +913,6 @@ def _ysp_pb_total(rawb):
 	return best
 
 def _ysp_program_once(cfg, filterValue, page, size):
-	"""按给定配置发一次 program 请求 -> (items, total, err)。
-	签名公式已用 HAR 真实 body 验证: md5(按key排序拼接 body) -> yspsdkinput。"""
 	import ssl
 	tag, url, appid, referer, origin, ua, sig_domain, sig_appid = cfg
 	token = _ysp_get_token(cfg)
@@ -1175,13 +946,6 @@ def _ysp_program_once(cfg, filterValue, page, size):
 	return items, total, ''
 
 def _ysp_program(filterValue, page=1, size=24):
-	"""央视频 program 分类接口 -> (items, has_more, total)。
-	★三个页签统一走官网接口, 筛选条件经 filterValue 原样透传, 不再用静态清单裁剪。
-	★按 HAR 修正: 优先 PC 配置(omsot / 519748109 / yangshipin.cn), 失败回退原 M 配置。
-	★HAR 里官网是 pageSizeT=1、page 逐条递增(7,8,9,10…)。插件需要按页聚合,
-	  故先按 size 请求; 只要返回不足一页(含真实响应只给 1 条的逐条情形), 就按官网
-	  原样 pageSizeT=1 逐条补齐到一页。纪录片/特别节目通常单次即满, 不受影响。
-	★分页: 本页满 size 条才继续下拉, 未满即到底。"""
 	items, total, err = [], 0, ''
 	for cfg in _YSP_API_CFG:
 		items, total, err = _ysp_program_once(cfg, filterValue, page, size)
@@ -1189,10 +953,6 @@ def _ysp_program(filterValue, page=1, size=24):
 			_ysp_diag('cfg', '生效配置 = %s (%s)' % (cfg[0], cfg[1]))
 			break
 	if len(items) < size:
-		# ★官网 HAR 实测 pageSizeT=1 逐条滚动; 真实响应(响应-新闻.txt)也只含 1 条节目。
-		#   若 size=24 请求只回 1 条, 旧逻辑 len(items)>=size 判 has_more=False, 第一页
-		#   就只显示 1 条。现改为「不足一页就逐条补齐」, 严格复刻官网行为。
-		#   已有结果先保留(去重), 从 (page-1)*size+1 开始继续取。
 		start = (page - 1) * size + 1
 		agg = list(items)
 		seen = set(it[1] for it in items)
@@ -1227,13 +987,7 @@ def _ysp_title_to_vid(title):
 	return best["vids"][0]["vid"]
 
 def _ysp_best_album(title):
-	"""剧名 -> 最佳全集专辑(直接取App搜索接口返回的全集真实vid列表, 绕开guid映射链路)。
-	返回 {'cid','title','vids':[(ep,vid),...]} 或 None。
-	剔除快看/星推荐等衍生噪点;
-	修复: ①title若带" 子单元名"(如"奇迹 闯南关")先用主剧名(空格前)重试搜索;
-	      ②选专辑时优先title与主剧名精确匹配, 避免误选集数更多的同名衍生专辑。"""
 	base = title.strip()
-	# 剥离子单元名: 取第一个空格前的部分作主剧名(对"奇迹 闯南关"->"奇迹")
 	main = base.split(' ')[0].strip() if ' ' in base else base
 	search_terms = [base]
 	if main and main != base:
@@ -1246,7 +1000,6 @@ def _ysp_best_album(title):
 				albs.extend(r)
 		except Exception:
 			pass
-	# 若仅靠主剧名搜到结果(更精准), 丢弃带子单元名的搜索结果
 	if main != base and albs:
 		try:
 			main_albs = _ysp_search(main, size=30)
@@ -1258,13 +1011,9 @@ def _ysp_best_album(title):
 		return None
 	cands = [a for a in albs if a["title"] and "快看" not in a["title"] and "星推荐" not in a["title"] and len(a["vids"]) >= 2]
 	if not cands:
-		# ≪方案A≫ App 搜索只返回 1 集新闻/科教噪点(如汪汪队→《科学动物园》/嗨芽儿/23号牛乃唐/熊出没),
-		#   说明该剧在 App 并无全集专辑。此时绝不再回退选 1 集噪点(否则各季都误显示同一 1 集专辑),
-		#   而是如实返回 None → detailContent 视为无可用源, 不造假数据。
 		return None
 	if not cands:
 		return None
-	# 名称最接近优先(优先title与主剧名完全一致/前缀一致), 其次有效集数、总集数
 	def _score(a):
 		t = (a["title"] or "").strip()
 		nvalid = len([v for v in a["vids"] if v["vid"] and v["ep"]])
@@ -1276,7 +1025,6 @@ def _ysp_best_album(title):
 				return (10, nvalid, ntotal)
 			if t.startswith(term):
 				return (8, nvalid, ntotal)
-		# 剔除词不相关(如"星卡梦少女 5:奇迹绽放"仅含衍生字样)再按集数
 		return (0, nvalid, ntotal)
 	best = max(cands, key=_score)
 	if not best["vids"]:
@@ -1284,7 +1032,6 @@ def _ysp_best_album(title):
 	return best
 
 def _ysp_fetch_state(url):
-	"""请求央视频详情页, 解析并返回 __STATE_video__ JSON(或None)。"""
 	import ssl
 	ctx = ssl._create_unverified_context()
 	hdr = {'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'}
@@ -1310,9 +1057,7 @@ def _ysp_fetch_state(url):
 	return None
 
 def _ysp_guid_to_vid(guid):
-	"""央视官网栏目guid(32位hex) -> 央视频vid。"""
 	import urllib.request, ssl, json, re
-	# 1) videoinfoByGuid 拿 title
 	try:
 		vurl = 'https://api.cntv.cn/video/videoinfoByGuid?guid=%s&serviceId=tvcctv' % guid
 		req = urllib.request.Request(vurl, headers={'User-Agent':'Mozilla/5.0'})
@@ -1323,7 +1068,6 @@ def _ysp_guid_to_vid(guid):
 	title = v.get('title','')
 	if not title:
 		return None
-	# 2) 提取栏目名(去掉《》/书名号/日期)
 	date_m = re.search(r'(\d{8})', title)
 	date = date_m.group(1) if date_m else ''
 	core = re.sub(r'[《》]', '', title)
@@ -1331,13 +1075,11 @@ def _ysp_guid_to_vid(guid):
 	colname = core.split(' ')[0] if core else core
 	if not colname:
 		return None
-	# 3) search 拿"种子vid"(任意一期即可, 仅用于打开详情页)
 	seed = None
 	try:
 		seed = _ysp_title_to_vid(colname)
 	except Exception:
 		seed = None
-	# 4) 打开详情页拿 coverList(24期)
 	cl = []
 	if seed:
 		js = _ysp_fetch_state('https://m.yangshipin.cn/video?type=0&vid=%s' % seed)
@@ -1345,20 +1087,17 @@ def _ysp_guid_to_vid(guid):
 			pc = (js.get('payloads',{}) or {}).get('sharevideo',{}) or {}
 			cl = pc.get('pastCover',{}) or {}
 			cl = cl.get('coverList', []) or []
-	# 5) 按日期精确匹配 cid —— 日期必须从 firstLine.text 提取!
 	match_cid = None
 	def _card_date(it):
 		fl = (((it.get('poster',{}) or {}).get('poster',{}) or {}).get('firstLine',{}) or {}).get('text','') or ''
 		m2 = re.search(r'(\d{8})', fl)
 		return m2.group(1) if m2 else ''
-	# 5a) 精确匹配(同日)
 	for it in cl:
 		cid = it.get('cid','')
 		d = _card_date(it)
 		if date and d == date:
 			match_cid = cid
 			break
-	# 5b) 相邻日期容错(±1天)
 	if not match_cid and date:
 		cands = []
 		for it in cl:
@@ -1370,7 +1109,6 @@ def _ysp_guid_to_vid(guid):
 			cands.sort()
 			if cands[0][0] <= 1:
 				match_cid = cands[0][1]
-	# 6) cid -> vid
 	if match_cid:
 		js2 = _ysp_fetch_state('https://m.yangshipin.cn/video?type=0&cid=%s' % match_cid)
 		if js2:
@@ -1378,7 +1116,6 @@ def _ysp_guid_to_vid(guid):
 			vid = vid.get('vid','')
 			if vid:
 				return vid
-	# 6.5) 聚合专辑全vid按日期匹配
 	if date:
 		try:
 			ep_alb = _ysp_album_vids_by_title(colname)
@@ -1389,7 +1126,6 @@ def _ysp_guid_to_vid(guid):
 				m = re.search(r'(\d{8})', str(t))
 				if m and m.group(1) == date and vid:
 					return vid
-	# 7) 回退: coverList 中栏目名一致的第一项
 	if cl:
 		for it in cl:
 			fl = (((it.get('poster',{}) or {}).get('poster',{}) or {}).get('firstLine',{}) or {}).get('text','')
@@ -1401,7 +1137,6 @@ def _ysp_guid_to_vid(guid):
 					if vid:
 						return vid
 				break
-	# 8) 最终兜底: 沿用旧 search 逻辑
 	try:
 		albs = _ysp_search(colname, size=20)
 	except Exception:
@@ -1409,10 +1144,6 @@ def _ysp_guid_to_vid(guid):
 	for a in albs:
 		if a['vids'] and colname in re.sub(r'[《》]','', a['title']):
 			return a['vids'][0]['vid']
-	# 9) ★影视剧全集映射兜底【核心修复】: 影视剧的guid title形如"《剧名》 第N集",
-	#    无8位日期 -> 上方日期匹配全部失效, search直搜剧名也常返回0专辑(返回None)。
-	#    正确路径: 用 _ysp_album_vids_by_title 拿全集真实vid列表, 按"第N集"集数精确匹配。
-	#    (该函数对每日栏目按日期匹配不适用, 仅当无日期时才走此影视剧路径)
 	if not date:
 		_ep_m = re.search(r'第\s*(\d+)\s*集', title)
 		if _ep_m:
@@ -1422,12 +1153,10 @@ def _ysp_guid_to_vid(guid):
 			except Exception:
 				_ep_alb = None
 			if _ep_alb:
-				# 9a) 优先: 按剧集标题里的数字精确匹配(标题可能为"1"/"第1集"/"01")
 				for _t, _v in _ep_alb:
 					_tm = re.search(r'(\d+)', str(_t))
 					if _tm and int(_tm.group(1)) == _ep_no and _v:
 						return _v
-				# 9b) 兜底: ep_list按集数顺序排列, 直接按下标取(第N集 -> 索引N-1)
 				if 1 <= _ep_no <= len(_ep_alb):
 					_v = _ep_alb[_ep_no-1][1]
 					if _v:
@@ -1435,7 +1164,6 @@ def _ysp_guid_to_vid(guid):
 	return None
 
 def _ysp_album_vids_by_title(title):
-	"""影视剧剧名 -> 央视频全集 [(集数title, vid), ...] 或 None。"""
 	variants = [title]
 	for ch in ['《','》','个','的','了']:
 		variants.append(title.replace(ch, ''))
@@ -1478,15 +1206,7 @@ def _ysp_album_vids_by_title(title):
 	return None
 
 def _ysp_column_past_episodes(colname, max_items=36):
-	"""央视每日栏目 -> 该栏目全部历史期次 [(期次标题, 真实vid), ...] (最新在前)。
-	机制(完整复刻别人接口"电视栏目"): 搜索拿种子vid -> 打开种子详情页取
-	pastCover.coverList(每期 cid=期次id) -> 逐期打开 detail 详情页(cid)拿真实vid。
-	过滤: 期次标题须含栏目名(排除省级地方台同名栏目/搜索噪声)。
-	注意: 该机制走央视频自身期次索引, 天然为央视内容(栏目都是CCTV各频道), 
-	且 coverList 达22-25期含最新一期, 完美满足"取全取新"; 直接产出真实vid,
-	播放走 get_ysp_mp4 取1080P优先(自动降级720P)的MP4直链。"""
 	import re
-	# 1) 搜索拿种子vid(任意一期即可, 仅用于打开种子详情页取过去期次)
 	seed = None
 	try:
 		seed = _ysp_title_to_vid(colname)
@@ -1494,7 +1214,6 @@ def _ysp_column_past_episodes(colname, max_items=36):
 		seed = None
 	if not seed:
 		return []
-	# 2) 打开种子详情页取 pastCover.coverList (全历史期次, 含最新一期)
 	cl = []
 	try:
 		js = _ysp_fetch_state('https://m.yangshipin.cn/video?type=0&vid=%s' % seed)
@@ -1506,7 +1225,6 @@ def _ysp_column_past_episodes(colname, max_items=36):
 		cl = []
 	if not cl:
 		return []
-	# 3) 逐期 cid -> 真实vid; 过滤标题不含栏目名的干扰项
 	base = re.sub(r'[《》\s]','', colname)
 	eps = []
 	dup = set()
@@ -1515,7 +1233,6 @@ def _ysp_column_past_episodes(colname, max_items=36):
 		fl = (((it.get('poster',{}) or {}).get('poster',{}) or {}).get('firstLine',{}) or {}).get('text','') or ''
 		if not cid:
 			continue
-		# 栏目名必须出现在期次标题中(排除地方台同名栏目/噪声)
 		if base and base not in re.sub(r'[《》\s]','', fl):
 			continue
 		vid = None
@@ -1528,16 +1245,15 @@ def _ysp_column_past_episodes(colname, max_items=36):
 		if vid and vid not in dup:
 			dup.add(vid)
 			eps.append((fl.strip() or cid, vid))
-	# 4) 按期次日期倒序(最新在前)
 	def _dk(it):
 		m = re.search(r'(\d{8})', it[0])
 		return m.group(1) if m else ''
 	eps.sort(key=_dk, reverse=True)
 	return eps[:max_items]
 
-class Spider(Spider):  # 元类 默认的元类 type
+class Spider(Spider):
 	def getName(self):
-		return "中央电视台"#可搜索
+		return "中央电视台"
 	def init(self,extend=""):
 		global _YSP_DEBUG
 		import os
@@ -1556,29 +1272,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 		pass
 	def homeContent(self,filter):
 		result = {}
-		# ★修复①: 只保留网站 /resource/pool 二级目录里的三个页签, 顺序严格为
-		#   电视栏目 -> 纪录片 -> 特别节目; 电视剧/电影/动画片等一律不再输出。
-		#   注意: 筛选行里的「全部」不是目录, 它就是「电视栏目」页签的默认态,
-		#   由 self.config['filter']['电视栏目'][0] 原样保留, 不参与本次目录裁剪。
 		result['class'] = [{'type_name': t, 'type_id': t} for t in _YSP_TABS]
 		if(filter):
 			result['filters'] = self.config['filter']
-		# ★壳子首页「更新推荐」区块(截图里绿色背景那一栏): 主流壳子读
-		#   homeContent()['list'] 渲染, 另一类壳子读 homeVideoContent()。
-		#   两条协议都返回同一份「电视栏目」第一页, 共用缓存, 不重复请求、
-		#   不新增第四个目录。卡片字段与分类页逐字一致, 点开即走同一条取流链路。
 		result['list'] = self._ysp_home_recommend()
 		return result
-	# 首页「更新推荐」缓存: homeContent / homeVideoContent 每回首页都会调,
-	# 官网 pageSizeT=1 模式下一页要逐条请求, 不缓存会明显拖慢首页。TTL 5 分钟。
 	_YSP_HOME_CACHE = {"list": None, "ts": 0}
 	def _ysp_home_recommend(self):
-		"""生成壳子首页「更新推荐」列表 —— 直接复用「电视栏目」分类页第一页。
-		★不新增目录: 三个二级目录仍只由 homeContent()['class'] 输出。
-		★不改造卡片: 原样复用 categoryContent 的 vod_id / 封面 / vod_remarks,
-		  所以点开就能走 prog~~~ 详情链路并继续 1080P 优先取流, 角标仍是官网动态期次。
-		★默认「全部」+ 最新(sort=6), 即官网电视栏目按最新更新排序, 故名「更新推荐」。
-		★取数失败时沿用上次缓存, 避免首页推荐位突然空白。"""
 		now = time.time()
 		cache = self._YSP_HOME_CACHE
 		if cache["list"] and now - cache["ts"] < 300:
@@ -1597,15 +1297,8 @@ class Spider(Spider):  # 元类 默认的元类 type
 		_ysp_diag('home', '更新推荐 复用电视栏目 pg1, 得到 %d 条' % len(rows))
 		return rows
 	def homeVideoContent(self):
-		"""另一类壳子的首页推荐接口, 与 homeContent()['list'] 同源同缓存。
-		title 供支持区块标题的壳子显示, 即截图里的「更新推荐」四个字。"""
 		return {'list': self._ysp_home_recommend(), 'title': '更新推荐'}
 	def _ysp_library_meta(self):
-		"""逐栏目取 lid 详情页, 返回 {lid: (cover, 最新期次日期)}。
-		★动态日期来源: __STATE_video__.payloads.sharevideo.pastCover.coverList[0]
-		  .poster.poster.firstLine.text (如 "2026/11/21期"), 与官网卡片角标同源。
-		并行 10 线程(原代码实测约 2.3s), 结果缓存; 单栏目失败只留空, 绝不拖垮整个列表,
-		也绝不回退到静态清单里写死的旧日期。"""
 		if not hasattr(self, '_ysp_lib_cache'):
 			self._ysp_lib_cache = {}
 		missing = [r for r in _YSP_COLUMNS if r[0] not in self._ysp_lib_cache]
@@ -1629,25 +1322,19 @@ class Spider(Spider):  # 元类 默认的元类 type
 			with ThreadPoolExecutor(max_workers=10) as ex:
 				for lid, meta in ex.map(fetch, missing):
 					self._ysp_lib_cache[lid] = meta
-			# 同步给 detailContent 用的封面缓存(保持其原有取值方式不变)
 			self._ysp_cov_cache = {k: v[0] for k, v in self._ysp_lib_cache.items()}
 		return self._ysp_lib_cache
 
 	def _ysp_library_content(self, pg, extend):
-		"""【离线兜底, 非数据源】仅在 program 接口完全失败时调用, 避免整页空白。
-		静态 50 栏目 + 实时封面/日期; 24 条/页精确分页; 17 项频道筛选与排序本地生效。
-		正常情况一律走 _ysp_program_content / program 接口拿官网全量数据。"""
 		meta = self._ysp_library_meta()
 		cat = _ysp_extval(extend, 'datafl-sc')
 		sort = _ysp_extval(extend, 'datapa-sort')
-		# 旧壳子/老收藏可能传来历史标识或非法筛选值, 一律视为「全部」
 		if cat not in _YSP_LIBRARY_ITYPE_ORDER:
 			cat = _YSP_COLUMN_ALL
 		rows = list(_YSP_COLUMNS)
 		if cat != _YSP_COLUMN_ALL:
 			rows = [r for r in rows if _YSP_LIB_ITYPE.get(r[0]) == cat]
 		if sort == '最热':
-			# 有实时期次的按日期倒序(最近更新在前), 无日期的保持清单原序
 			rows.sort(key=lambda r: meta.get(r[0], ('', ''))[1], reverse=True)
 		SIZE = 24
 		p = int(pg) if str(pg).isdigit() and int(pg) > 0 else 1
@@ -1671,28 +1358,19 @@ class Spider(Spider):  # 元类 默认的元类 type
 		}
 
 	def categoryContent(self,tid,pg,filter,extend):
-		# 【健壮性】extend 可能被壳子以字符串传入(非dict), 统一转成dict
 		if not isinstance(extend, dict):
 			try:
 				extend = json.loads(extend) if isinstance(extend, str) and extend else {}
 			except Exception:
 				extend = {}
-		# 官网已统一改名为「电视栏目」: 除纪录片/特别节目外, 任何历史遗留或未知的
-		#   type_id 一律归一到「电视栏目」, 老收藏不会变空列表, 文件里也不再保留旧称。
 		tid = _YSP_TAB_ALIASES.get(tid, tid)
 		if tid not in _YSP_TABS:
 			tid = '电视栏目'
 		_pg = int(pg) if str(pg).isdigit() and int(pg) > 0 else 1
-		# ★★依据官网 HAR 定稿: /resource/pool 的「电视栏目」走
-		#   POST csapi.yangshipin.cn/voapi/omsot/media/v2/program,
-		#   filterValue=d11=program_library&itype=<频道>&sort=<排序>, 服务端返回全量并分页。
-		#   旧 py 的 50 条静态清单只是抓包快照(且 HAR 里仅封面就出现 58 个不同 lid),
-		#   "全部"和筛选都不全 —— 已降级为接口彻底失败时的离线兜底, 不再是数据源。
-		#   接口端点/appid/Referer 等 4 处硬差异见 _YSP_API_CFG 注释。
 		_pcid = _YSP_PROG_CID.get(tid, '')
 		if not _pcid:
 			return {'list': [], 'page': _pg, 'pagecount': _pg, 'limit': 24, 'total': 0}
-		_SIZE = 24  # 插件每页展示 24 条(官网滚动加载为逐条, 由 _ysp_program 内部聚合)
+		_SIZE = 24
 		_fv = _ysp_fv_candidates(_pcid, tid, extend)[0]
 		_progs, _has_more, _total = _ysp_program(_fv, page=_pg, size=_SIZE)
 		if not _progs:
@@ -1700,22 +1378,10 @@ class Spider(Spider):  # 元类 默认的元类 type
 			return self._ysp_library_content(_pg, extend)
 		videos = []
 		for _title, _cid, _cover, _rem, _brief in _progs:
-			# ★★【真机「暂无播放数据」根因修复 · 本轮核心】
-			#   电视栏目(program_library)接口条目给的是【纯数字栏目的 lid】(如 10492),
-			#   不是节目 cid。此前按纪录片/特别节目那样生成 prog~~~<lid>~~~... ,
-			#   detailContent 的 prog 分支会把这个 lid 当成 cid 去请求
-			#   video?type=0&cid=10492 -> 拿不到 __STATE_video__ -> 选集全空 -> return {}
-			#   -> 壳子转圈约 10s 后显示「暂无播放数据」。这与取流清晰度完全无关,
-			#   前几轮一直改 get_ysp_mp4 是找错了方向。
-			#   用户最初上传的原文件用静态清单, 卡片正是 library~~~<lid>~~~<栏目cid>,
-			#   detailContent 有专门分支用 video?type=0&lid=<lid> 取 pastCover.coverList
-			#   产 "期次$~~~<期次cid>" -> playerContent 解析真实 vid -> MP4 直链, 实测可播。
-			#   ✅ 保留官网接口的全量内容/筛选/动态日期/封面, 只把 vod_id 格式恢复到已验证链路。
 			_vod_id = "prog~~~%s~~~%s~~~%s" % (_cid, _title, _cover)
 			if tid == '电视栏目':
 				_lid = str(_cid)
 				if not re.fullmatch(r'\d{4,8}', _lid):
-					# 万一解析到的是真实栏目 cid 字符串, 按栏目名反查静态表拿 lid
 					for _k, _v in _YSP_COLUMNS_MAP.items():
 						if _v[0] == _title:
 							_lid = _k
@@ -1724,16 +1390,12 @@ class Spider(Spider):  # 元类 默认的元类 type
 					_row = _YSP_COLUMNS_MAP.get(_lid)
 					_realcid = _row[1] if _row else _lid
 					_vod_id = 'library~~~%s~~~%s' % (_lid, _realcid)
-			# ★修复④: vod_remarks 用接口返回的真实最新期次/更新状态, 不再用静态清单里写死的日期
 			videos.append({
 				"vod_id": _vod_id,
 				"vod_name": self._strip_title_marks(_title),
 				"vod_pic": _cover,
 				"vod_remarks": _rem
 			})
-		# ★修复③: 旧代码 pageSizeT=50(实际被截断成24)却按 50 判定"本页未满=到底",
-		#   壳子第一页后就停止下拉 -> 节目显示不全。现按网站真实页大小取数,
-		#   并以接口返回的 has_more/total 决定 pagecount, 未满页才终止, 满页继续翻。
 		return {
 			'list': videos,
 			'page': _pg,
@@ -1743,9 +1405,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		}
 	def detailContent(self,array):
 		result={}
-		# 【电视栏目·播放链路】壳子把 categoryContent 返回的三段式 vod_id(library~~~<lid>~~~<cid>)
-		#   原样作为 ids[0] 传入, 不会用 ### 或任何分隔符预拆。此处优先识别 library~~~ 三段式:
-		#   从 _YSP_COLUMNS_MAP 反查栏目名, 设置 tid='电视栏目' 走对应分支, 避免 aid[3] 越界崩溃。
 		_raw0 = array[0]
 		if isinstance(_raw0, str) and _raw0.startswith('library~~~'):
 			_parts = _raw0.split('~~~')
@@ -1760,16 +1419,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 			actors = ''
 			brief = _row[2] if _row else ''
 			lastVideo = ''
-			_is_library = True   # 供下方跳过无效的 videoinfoByGuid 回退(减少约 10s 转圈)
+			_is_library = True
 		elif isinstance(_raw0, str) and _raw0.startswith('prog~~~'):
-			# 【program分类·方案A】categoryContent 返回的 vod_id: prog~~~<cid>~~~<title>~~~<cover>
-			#   <cid> 为央视频节目库的节目cid。全集解析在下方 try 块 prog 专用分支用 cid 精确取,
-			#   规避同名剧歧义, 每集"第N集$vid"播放串, fromId2='央视频' -> playerContent直接取MP4直链。
 			_parts = _raw0.split('~~~')
 			_pcid = _parts[1] if len(_parts) > 1 else ''
 			_pname = _parts[2] if len(_parts) > 2 else ''
 			_pcover = _parts[3] if len(_parts) > 3 else ''
-			tid = '电视剧'  # 仅作类型标识; 全集解析由下方 prog 专用分支接管
+			tid = '电视剧'
 			title = self._strip_title_marks(_pname)
 			logo = _pcover
 			id = _pcid
@@ -1777,7 +1433,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 			actors = ''
 			brief = ''
 			lastVideo = ''
-			_is_prog = True  # 供下方 try 块识别 prog 分类, 用 cid 精确取全集
+			_is_prog = True
 		else:
 			aid = _raw0.split('###')
 			tid = aid[0] if len(aid) > 0 else ''
@@ -1785,10 +1441,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 			lastVideo = aid[2] if len(aid) > 2 else ''
 			title = aid[1] if len(aid) > 1 else ''
 			title = self._strip_title_marks(title)
-			# ★【标题清爽化】剥离tid分类前缀: api.cntv.cn 返回的 title 本身带分类前缀
-			#   (如"电视剧奇迹"/"电视剧人民的选择")。若不剥离, ①标题难看; ②致命:
-			#   _ysp_best_album("电视剧奇迹") 在央视频App搜"电视剧奇迹"搜不到(App里叫"奇迹")
-			#   导致回退CCTV guid老链路, 复发"奇迹选集不全"。剥成纯剧名"奇迹"即可命中App全集。
 			if tid and title and title.startswith(tid) and title != tid:
 				_rest = title[len(tid):].strip()
 				if _rest:
@@ -1800,11 +1452,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		fromId='CCTV'
 		Url=''
 		if tid=="电视栏目" and not locals().get('_is_library'):
-			# ★library~~~ 三段式不是 32位hex guid, 拿它请求 videoinfoByGuid 必然无效且耗时;
-			#   期次解析在下方 1867 行分支用 lid 独立完成, 这里整体跳过以消除转圈。
-			# 【电视栏目】新逻辑改走"栏目名->pastCover.coverList->cid->真实vid",
-			#   已不依赖 videoinfoByGuid 的 topicId; 此初始块仅作为回退时 Url 备用,
-			#   故整体包进 try, 即使 guid 无效/接口异常也绝不阻塞主流程(否则整段崩溃)。
 			try:
 				lastUrl = 'https://api.cntv.cn/video/videoinfoByGuid?guid={0}&serviceId=tvcctv'.format(id)
 				htmlTxt = self.webReadFile(urlStr=lastUrl,header=self.header)
@@ -1822,12 +1469,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		fromId2 = None
 		try:
 			if locals().get('_is_prog'):
-				# 【program分类·取全集】以节目cid打开央视频详情页, 按网站真实结构分派:
-				#   ① shareLongVideoRec.episodes.videoList -> 纪录片/特别节目(全集真实vid)
-				#   ② pastCover.coverList -> 电视栏目按期次组织的栏目(每期cid, 产 ~~~cid)
-				#   ③ 剧名搜索最佳全集专辑兜底  ④ 顶层 vid 单集兜底
-				# ★四种产出统一 fromId2='央视频': ①③的vid直接 get_ysp_mp4 取1080P优先(自动降级720P)的MP4直链;
-				#   ②的 ~~~cid 由 playerContent 先解析成真实vid再取1080P优先的直链, 播放能力不变。
 				videoList=[]
 				fromId2='央视频'
 				_seen=set()
@@ -1838,7 +1479,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 						_sv=(_js.get('payloads',{}) or {}).get('sharevideo',{}) or {}
 				except Exception:
 					_sv={}
-				# ① 剧集/纪录片/特别节目: 全集 episodes
 				try:
 					_eps=((_sv.get('shareLongVideoRec',{}) or {}).get('episodes',{}) or {}).get('videoList',[]) or []
 					for _it in _eps:
@@ -1851,7 +1491,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 							videoList.append('%s$%s'%(_tt,_vid))
 				except Exception:
 					pass
-				# ② 电视栏目: pastCover.coverList 历史期次(最新在前)
 				if not videoList:
 					try:
 						_cl=((_sv.get('pastCover',{}) or {}).get('coverList',[]) or [])
@@ -1864,7 +1503,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 								videoList.append('%s$~~~%s'%(_t or _cid, _cid))
 					except Exception:
 						pass
-				# ③ 兜底: 剧名搜索最佳全集专辑
 				if not videoList:
 					try:
 						_aa=_ysp_best_album(title)
@@ -1882,7 +1520,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 							if _vid not in _seen:
 								_seen.add(_vid)
 								videoList.append('%s$%s'%(_en,_vid))
-				# ④ 单集兜底(如"2026开学第一课"): sharevideo 顶层 vid
 				if not videoList:
 					_top_vid = _sv.get('vid','')
 					if _top_vid and _top_vid not in _seen:
@@ -1890,11 +1527,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 						_seen.add(_top_vid)
 						videoList.append('%s$%s'%(_tt2,_top_vid))
 			elif tid=="搜索":
-				# 【问题④修复】搜索的央视网页短视频(如"秘境之眼")仅提供HLS线路, 壳子EXO对其
-				#   AAC-LC(48000Hz)音频轨AudioTrack直通初始化失败(AUDIO_TRACK_INIT_FAILED)导致
-				#   播放中断/不足2分钟。这里抓取网页提取32位hex guid作为播放id, 让playerContent
-				#   命中32位hex guid分支: _ysp_guid_to_vid映射央视频vid -> get_ysp_mp4取1080P优先(自动降级720P)的MP4直链,
-				#   彻底绕开HLS音频直通bug, 同时满足720P以上+可拖进度条。
 				fromId='中央台'
 				_m = None
 				try:
@@ -1904,24 +1536,17 @@ class Spider(Spider):  # 元类 默认的元类 type
 				except Exception:
 					_m = None
 				if _m:
-					# 用guid作播放id, playerContent走MP4映射分支
 					videoList=[title+"$"+_m.group(1)]
 				else:
-					# 抓不到guid时回退原逻辑(webReadFile抓取提取)
 					videoList=[title+"$"+lastVideo]
 			else:
 				if tid=="电视栏目":
-					# 【电视栏目·完整复刻别人机制】解析三段式 library~~~<lid>~~~<cid> 取 lid,
-					#   调 video?type=0&lid= 取 pastCover.coverList(25期含最新) -> 产"期次标题$~~~<cid>"。
-					#   与别人detailContent返回完全一致: 播放串id=~~~<cid>, playerContent剥离~~~后
-					#   取详情页真实vid -> get_ysp_mp4 取1080P优先(自动降级720P)的MP4直链(实测0.4s成功)。
 					videoList=[]
 					fromId2='央视频'
 					_seen=set()
 					_lid=None
 					_mm=re.match(r'library~~~(\d+)~~~', str(id)) or re.match(r'^(\d+)$', str(id))
 					if _mm: _lid=_mm.group(1)
-					# ★不再要求 lid 必须存在于旧静态清单: 官网接口返回的新栏目同样可播
 					if _lid:
 						try:
 							_js=_ysp_fetch_state('https://m.yangshipin.cn/video?type=0&lid=%s'%_lid)
@@ -1941,7 +1566,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 										videoList.append('%s$~~~%s'%(_t,_cid))
 						except Exception:
 							videoList=[]
-					# 次级兜底: lid机制失效(如新栏目不在静态清单) -> 旧"栏目名->pastCover->真实vid"链路
 					if not videoList:
 						try:
 							_past = _ysp_column_past_episodes(title)
@@ -1953,7 +1577,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 								if _v and _v not in _seen:
 									_seen.add(_v)
 									videoList.append("%s$%s"%(_t,_v))
-					# 兜底: 若期次链路为空, 回退原App搜索按期次收集每期真实vid
 					if not videoList:
 						try:
 							_albs = _ysp_search(title) or []
@@ -1991,9 +1614,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 										videoList.append("%s$%s"%(_t,_vid))
 						except Exception:
 							videoList=[]
-				# ===== 【按App重写】影视剧类(电视剧/动画片/纪录片/特别节目)优先用"央视频"App数据流 =====
-				# 直接以剧名调 App 同源搜索接口(csapi.yangshipin.cn)拿全集真实vid列表,
-				#   绕开"网页guid->搜索映射vid"脆弱链路。
 				_app_album = None
 				if tid in ("电视剧","动画片","纪录片","特别节目"):
 					try:
@@ -2012,14 +1632,11 @@ class Spider(Spider):  # 元类 默认的元类 type
 								_en = '第%d集' % _epi
 							videoList.append("%s$%s" % (_en, _v))
 						fromId2 = '央视频'
-				# ---- 回退: App数据流拿不到则走原guid链路(api.cntv.cn 列表 + 32位hex guid) ----
 				if not videoList:
 					htmlTxt=self.webReadFile(urlStr=Url,header=self.header)
 					jRoot = json.loads(htmlTxt)
 					data=jRoot['data']
 					jsonList=data['list']
-					# 【全分类统一】所有分类走央视频MP4映射模式
-					# (lazy保留guid, 点播时playerContent按32位hex guid映射取1080P优先(自动降级720P)的MP4直链)
 					videoList=self.get_EpisodesList(jsonList=jsonList, map_to_vid=True, lazy=True)
 					if len(videoList)<1:
 						htmlTxt=self.webReadFile(urlStr=lastVideo,header=self.header)
@@ -2052,17 +1669,9 @@ class Spider(Spider):  # 元类 默认的元类 type
 			"vod_content":brief
 		}
 		vod['vod_play_from'] = fromId
-		# ===== 【选集VIP标识·方案A·exem判据+顺序边界提效】仅对央视频点播流(影视剧App数据流
-		#   fromId2=='央视频') =====
-		# ★提效原理(经真实剧逐集验证): 免费集恒exem=0(paytype 879/vl=True), 付费集exem=2
-		#   (paytype 880, 部分带试看vl故过期"有无vl"判据作废)。常见"前几集免费后面收费"边界
-		#   (种墨园前2集免费/人民的选择全收费/西游记全免费均已实测), 故采用顺序探测:
-		#   按集序逐集探测, 遇首个VIP集(第N集)后, 其后所有集默认标[VIP]并停止探测(边界后持续
-		#   收费), 请求数从"全集数"降到"边界点", 收费剧O(1)/免费剧探满即停/混合剧O(边界点)。
 		if fromId2 == '央视频' and videoList:
 			import time as _t
 			_vip_map = {}
-			# 收集有序待测 央视频vid(形如 z0000459kta): 排除 32位hex 与 ~~~cid
 			_candidates = []
 			_ep_name = {}
 			for _item in videoList:
@@ -2070,28 +1679,25 @@ class Spider(Spider):  # 元类 默认的元类 type
 					continue
 				_en, _v = _item.split('$', 1)
 				_v = _v.strip()
-				# 央视频vid: 1个字母开头+数字(如 z0000459kta / r000095lofp); 排除 32位hex 与 ~~~cid
 				if not _v or _v.startswith('~~~') or not re.match(r'^[a-z]\d{4,}', _v):
 					continue
 				_candidates.append(_v)
 				_ep_name[_v] = _en
-			# 顺序探测: 逐集探测, 首个VIP后其后全部免探测默认VIP
 			_found_vip = False
 			_dl = time.time() if 'time' in dir() else _t.time()
-			_ttl = 5.5  # join预算内完成探测
+			_ttl = 5.5
 			for _v in _candidates:
 				if _found_vip:
-					_vip_map[_v] = True  # 首个VIP之后: 免探测, 默认VIP
+					_vip_map[_v] = True
 					continue
 				if _t.time() - _dl > _ttl:
-					break  # 超时预算: 停止探测, 未探保持原名
+					break
 				try:
 					_vip_map[_v] = self._ysp_is_vip(_v)
 				except Exception:
 					_vip_map[_v] = None
 				if _vip_map[_v] is True:
-					_found_vip = True  # 首个VIP: 边界定, 其后默认全VIP
-			# 重写 videoList: VIP集(判定为True)集名追加[VIP]
+					_found_vip = True
 			_new_list = []
 			for _item in videoList:
 				if '$' not in _item:
@@ -2111,14 +1717,8 @@ class Spider(Spider):  # 元类 默认的元类 type
 		}
 		return result
 	def searchContent(self,key,quick,pg='1'):
-		# 兼容壳子以 (key, quick, pg) 三参数调用; 缺省 pg 兼容旧式两参数调用
 		return self.searchContentPage(key, quick, pg or '1')
 	def searchContentPage(self, key, quick, page):
-		# 【搜索改造·央视频同源】放弃央视网网页搜索(search.cctv.com/ifsearch.php), 改走
-		#   央视频官方搜索接口 csapi.yangshipin.cn/voapi/omsotm/v2/search, 与"电视剧/动画片/
-		#   纪录片/特别节目/电影/电视栏目等分类完全同源、数据完全一致。返回 prog~~~<cid>~~~<title>
-		#   四段式 vod_id —— detailContent 的 prog 专用分支用 cid 打开央视频详情页取全集真实vid,
-		#   playerContent 直接 get_ysp_mp4 取1080P优先(自动降级720P)的MP4直链。至此壳子搜索与分类数据源完全统一。
 		videos=[]
 		try:
 			_base = str(key).strip()
@@ -2153,12 +1753,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		headers = {
 			'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1'
 		}
-		# 【全分类统一央视频MP4直链】播放串里的id为32位hex guid(所有分类每集guid)时,
-		#   精确映射为央视频vid -> get_ysp_mp4取1080P优先(自动降级720P)的MP4直链; 映射失败留空(绝不嗅探/不设parse=1)。
-		#   电视栏目/电视剧/动画片/纪录片/特别节目分类的选集guid均为32位hex,统一由此接管。
-		# 【按App重写】"央视频"播放源: 播放串里的id已是真实vid(如 x0000400dt9),
-		#   直接get_ysp_mp4取确定性档位的MP4直链(vid为核心, 不再依赖guid映射)。
-		# startswith 兼容上一版曾短暂用过的「央视频栏目」播放源名(老收藏/缓存)
 		if isinstance(flag, str) and flag.startswith('央视频'):
 			_cid_failed = False
 			try:
@@ -2166,20 +1760,11 @@ class Spider(Spider):  # 元类 默认的元类 type
 					'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
 					'Referer':'https://v.yangshipin.cn/'
 				}
-				# 【按App重写·电视栏目期次适配】播放串里的id可能为"~~~<cid>"格式
-				#   (别人"电视栏目"分类的期次id, 如 ~~~skmna7n7ptliakk)。
-				#   cid不是真实vid, 需先剥离"~~~"前缀, 打开 video?type=0&cid= 详情页
-				#   取 sharevideo.vid 真实vid, 再 get_ysp_mp4 取1080P优先(自动降级720P)的MP4直链。
 				_play_id = id
-				# ★所有点播一律走官网同款 fhd 打头, 不再按分类/flag/id 前缀做任何档位分流。
-				#   仅此处需要做的: ~~~<cid> 是栏目期次 cid, 先解析成真实 vid。
 				if isinstance(_play_id, str) and _play_id.startswith('~~~'):
 					_cid = _play_id[3:]
-					# ★先查缓存: 同一期次后续播放直接用上次的真实 vid, 不再发详情页请求
 					_real = _YSP_CID_VID_CACHE.get(_cid)
 					if not _real:
-						# ★解析偶发失败时重试 3 次(详情页偶发无 __STATE_video__),
-						#   绝不把 cid 当 vid 交给取流接口
 						for _attempt in range(3):
 							try:
 								_js = _ysp_fetch_state('https://m.yangshipin.cn/video?type=0&cid=%s' % _cid)
@@ -2197,10 +1782,8 @@ class Spider(Spider):  # 元类 默认的元类 type
 					if _real:
 						_play_id = _real
 					else:
-						# 解析彻底失败: 不把 cid 冒充 vid(那样会拿到不可控档位), 直接放弃本次取流
 						_play_id = None
 						_cid_failed = True
-				# 用 _play_id 取官网同款 fhd(1080P) 优先、自动降级 720P 的 MP4 直链
 				try:
 					cand = self.get_ysp_mp4(vid=_play_id) if _play_id else None
 				except Exception:
@@ -2213,10 +1796,8 @@ class Spider(Spider):  # 元类 默认的元类 type
 				pass
 			if not url:
 				if _cid_failed:
-					# 期次 cid 解析真实 vid 失败(非会员问题), 给准确提示而非误标 VIP
 					url = "【取流失败】未能解析该期次的播放地址，请返回重进或稍后重试"
 				else:
-					# vid取流失败 -> 通常为央视频VIP付费内容, 给VIP标识而非静默黑屏
 					url = "【VIP】该剧为央视频付费内容，请登录央视频官方APP/VIP账号观看"
 				result["format"] = ''
 		elif re.search(r'^[0-9a-f]{32}$', id):
@@ -2234,15 +1815,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 						result["format"] = 'video/mp4'
 			except Exception:
 				pass
-		result["parse"] = parse # 0=不嗅探/直链播放
+		result["parse"] = parse
 		result["playUrl"] = ''
 		result["url"] = url
 		result["header"] =headers
 		return result
 	config = {
 	"player": {},
-	# 筛选 UI 由 _YSP_FILTER_MAP 直接生成, 只保留「电视栏目/纪录片/特别节目」三个页签,
-	# 选项/顺序/枚举与官网一致。下方 _legacy 是旧版手写配置, 已废弃、壳子不读取。
 	"filter": _ysp_filters_config(),
 	"_deprecated_filters": {
 	"电视剧":[{"key":"datafl-sc","name":"类型","value":[{"n":"历史","v":"历史"},{"n":"军事","v":"军事"},{"n":"武侠","v":"武侠"},{"n":"偶像","v":"偶像"},{"n":"爱情","v":"爱情"},{"n":"刑侦","v":"刑侦"},{"n":"古装","v":"古装"},{"n":"喜剧","v":"喜剧"},{"n":"奇幻","v":"奇幻"},{"n":"家庭","v":"家庭"},{"n":"悬疑","v":"悬疑"},{"n":"战争","v":"战争"},{"n":"剧情","v":"剧情"},{"n":"青春","v":"青春"},{"n":"神话","v":"神话"},{"n":"都市","v":"都市"},{"n":"农村","v":"农村"},{"n":"更多","v":"更多"}]}, {"key":"datadq-area","name":"地区","value":[{"n":"中国大陆","v":"中国大陆"},{"n":"中国香港","v":"中国香港"},{"n":"中国台湾","v":"中国台湾"},{"n":"美国","v":"美国"},{"n":"英国","v":"英国"},{"n":"泰国","v":"泰国"}]}, {"key":"datanf-year","name":"年份","value":[{"n":"2026","v":"2026"},{"n":"2025","v":"2025"},{"n":"2024","v":"2024"},{"n":"2023","v":"2023"},{"n":"2022","v":"2022"},{"n":"2021","v":"2021"},{"n":"2020","v":"2020"},{"n":"2019","v":"2019"},{"n":"2018","v":"2018"},{"n":"2017","v":"2017"},{"n":"2016","v":"2016"},{"n":"2015","v":"2015"},{"n":"2014","v":"2014"},{"n":"2013","v":"2013"},{"n":"2012","v":"2012"},{"n":"2011","v":"2011"},{"n":"2010","v":"2010"},{"n":"2009","v":"2009"},{"n":"2008","v":"2008"},{"n":"2007","v":"2007"},{"n":"2006","v":"2006"},{"n":"2005","v":"2005"},{"n":"更早","v":"更早"}]}],
@@ -2261,22 +1840,18 @@ class Spider(Spider):  # 元类 默认的元类 type
 		
 	def localProxy(self,param):
 		return [200, "video/MP2T", ""]
-	#-----------------------------------------------自定义函数-----------------------------------------------
-	#访问网页
 	def webReadFile(self,urlStr,header):
 		html=''
-		req=urllib.request.Request(url=urlStr)#,headers=header
+		req=urllib.request.Request(url=urlStr)
 		with  urllib.request.urlopen(req)  as response:
 			html = response.read().decode('utf-8')
 		return html
-	#判断网络地址是否存在
 	def TestWebPage(self,urlStr,header):
 		html=''
-		req=urllib.request.Request(url=urlStr,method='HEAD')#,headers=header
+		req=urllib.request.Request(url=urlStr,method='HEAD')
 		with  urllib.request.urlopen(req)  as response:
 			html = response.getcode () 
 		return html
-	#正则取文本
 	def get_RegexGetText(self,Text,RegexText,Index):
 		returnTxt=""
 		Regex=re.search(RegexText, Text, re.M|re.S)
@@ -2285,12 +1860,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 		else:
 			returnTxt=Regex.group(Index)
 		return returnTxt
-	#取集数
 	def get_EpisodesList(self,jsonList,map_to_vid=False,lazy=False,enc=False):
-		# map_to_vid=True+lazy=True(电视栏目): 保留原始guid在播放串, 由 playerContent
-		#   在点播那一刻再为该集单独精确映射取vid(guid->日期->cid->vid->get_ysp_mp4 1080P优先)。
-		#   这样选集秒开 + 每集拿到各自独立vid(根治错台)。
-		# enc=True(其他分类): 播放串编码 @@HD@@ 分类标记(改版方案B用; 本移植版默认不使用)。
 		videos=[]
 		for vod in jsonList:
 			url = vod.get('guid','')
@@ -2305,14 +1875,12 @@ class Spider(Spider):  # 元类 默认的元类 type
 				except Exception:
 					pass
 			title = self._strip_title_marks(title)
-			# 统一去剧名前缀: 从"第N集"或日期处截取到结尾(电视剧/动画片/电视栏目均适用)
 			title = self._clean_ep_title(title)
 			if enc:
 				videos.append(title+"$@@HD@@"+url)
 			else:
 				videos.append(title+"$"+url)
 		return videos
-	#取集数
 	def get_EpisodesList_re(self,htmlTxt,patternTxt):
 		ListRe=re.finditer(patternTxt, htmlTxt, re.M|re.S)
 		videos=[]
@@ -2322,11 +1890,9 @@ class Spider(Spider):  # 元类 默认的元类 type
 			if len(url) == 0:
 				continue
 			title = self._strip_title_marks(title)
-			# 统一去剧名前缀: 从"第N集"或日期处截取到结尾
 			title = self._clean_ep_title(title)
 			videos.append(title+"$"+url)
 		return videos
-	#【标题清爽化】去掉书名号《》，保留 (年份)/(季数) 等尾巴
 	def _strip_title_marks(self, title):
 		try:
 			import re as _re
@@ -2338,7 +1904,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		t = t.replace('《', '').replace('》', '')
 		t = _re.sub(r'^\s+|\s+$', '', t)
 		return t or title
-	#【标题清爽化】去掉剧名前缀：从"第N集"或8位日期处截取到结尾, 保留区分信息
 	def _clean_ep_title(self, title):
 		try:
 			import re as _re
@@ -2349,20 +1914,16 @@ class Spider(Spider):  # 元类 默认的元类 type
 		t = str(title).strip()
 		t = t.replace('《', '').replace('》', '')
 		t = _re.sub(r'\s{2,}', ' ', t).strip()
-		# 统一从"第N集"处截取到结尾(去掉前面重复剧名): 种墨园 第12集 -> 第12集; 布鲁伊3第1集卧室 -> 第1集卧室
 		m = _re.search(r'第[0-9一二三四五六七八九十百千]+集', t)
 		if m:
 			return t[m.start():].strip()
-		# 无"第N集": 从8位日期处截取到结尾(每日一期的电视栏目): 新闻联播20260916 21:00 -> 20260916 21:00
 		m = _re.search(r'\d{8}', t)
 		if m:
 			return t[m.start():].strip()
-		# 无集数无日期: 提取"N集"集数段兜底
 		m = _re.search(r'[0-9一二三四五六七八九十百千]+\s*集', t)
 		if m:
 			return m.group(0).strip()
 		return t or title
-	#取剧集区
 	def get_lineList(self,Txt,mark,after):
 		circuit=[]
 		origin=Txt.find(mark)
@@ -2371,7 +1932,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 			circuit.append(Txt[origin:end])
 			origin=Txt.find(mark,end)
 		return circuit	
-	#正则取文本,返回数组	
 	def get_RegexGetTextLine(self,Text,RegexText,Index):
 		returnTxt=[]
 		pattern = re.compile(RegexText, re.M|re.S)
@@ -2381,12 +1941,10 @@ class Spider(Spider):  # 元类 默认的元类 type
 		for value in ListRe:
 			returnTxt.append(value)	
 		return returnTxt
-	#删除html标签
 	def removeHtml(self,txt):
 		soup = re.compile(r'<[^>]+>',re.S)
 		txt =soup.sub('', txt)
 		return txt.replace("&nbsp;"," ")
-	#搜索
 	def get_list_search(self,html,tid):
 		jRoot = json.loads(html)
 		jsonList=jRoot['list']
@@ -2394,7 +1952,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		for vod in jsonList:
 			url = vod['urllink']
 			title =self.removeHtml(txt=vod['title'])
-			# 列表标题清爽化: 去掉《》书名号
 			title = self._strip_title_marks(title)
 			img=vod['imglink']
 			id=vod['id']
@@ -2421,7 +1978,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 		for vod in jsonList:
 			id = vod['lastVIDE']['videoSharedCode']
 			title =vod['column_name']
-			# 电视栏目分类标题清爽化: 去掉《》书名号
 			title = self._strip_title_marks(title)
 			url=vod['column_website']
 			img=vod['column_logo']
@@ -2431,16 +1987,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 			if len(url) == 0:
 				continue
 			guid="{0}###{1}###{2}###{3}###{4}###{5}###{6}###{7}".format(tid,title,url,img,id,year,actors,brief)
-			#print(vod_id)
 			videos.append({
 				"vod_id":guid,
 				"vod_name":title,
 				"vod_pic":img,
 				"vod_remarks":''
 			})
-		#print(videos)
 		return videos
-	#分类取结果
 	def get_list(self,html,tid):
 		jRoot = json.loads(html)
 		videos = []
@@ -2451,9 +2004,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 		for vod in jsonList:
 			url = vod['url']
 			title =vod['title']
-			# 分类列表标题清爽化: 去掉《》书名号
 			title = self._strip_title_marks(title)
-			# 再剥离tid分类前缀(如"电视剧奇迹"->"奇迹"), 使列表页标题清爽且与详情一致
 			if tid and title and title.startswith(tid) and title != tid:
 				_rest = title[len(tid):].strip()
 				if _rest:
@@ -2475,7 +2026,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 			if len(url) == 0:
 				continue
 			guid="{0}###{1}###{2}###{3}###{4}###{5}###{6}###{7}".format(tid,title,url,img,id,year,actors,brief)
-			#print(vod_id)
 			videos.append({
 				"vod_id":guid,
 				"vod_name":title,
@@ -2483,7 +2033,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 				"vod_remarks":''
 			})
 		return videos
-	# ============ 央视频 MP4 取流模块(纯Python AES-128-CBC, 无第三方依赖) ============
 	_SBOX = [
 		0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
 		0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
@@ -2561,7 +2110,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 			out += enc
 			prev = enc
 		return out
-	# ============ 央视频 cKey(纯Python AES-128-CBC) ============
 	def _ysp_ckey(self, vid, ts, guid, sdtfrom='4330701'):
 		Tt = '4E2918885FD98109869D14E0231A0BF4'
 		At = '16B17E519DDD0CE5B79D7A63A4DD801C'
@@ -2580,32 +2128,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 		iv = bytes.fromhex(At)
 		ct = self._aes_cbc_encrypt(key, iv, Xn.encode('utf-8'))
 		return '--01' + ct.hex().upper()
-	# ============ 央视频点播 MP4 直链(照搬官网: 服务端定档, 原样播) ============
 	def get_ysp_mp4(self, vid):
-		"""vid -> /playvinfo -> 一条可播 MP4 直链。★照搬官网「自动选择分辨率」。
-
-		官网两张截图把规则说死了: 新闻联播 1080P 免费 -> 自动 1080;
-		走遍中国 1080P 标「会员」 -> 自动 720。播放器只发一条 defn=fhd 作能力声明,
-		服务端按片源/会员态下发「最高可用免费档」, 播放器原样播放。
-
-		★★★2026-11-23 壳子实时 dump(31 条 playvinfo 原文)定稿的根因:
-		  服务端对 defn=fhd 的请求【间歇性返回请求级拒发】
-		  {"em":85,"exem":-12,"ip":"","s":"f"}, 23/31 条如此, 与 vid/参数/请求头/
-		  cKey(已解密核对, 内部 vid/guid/ts 与 URL 完全一致)均无关。
-		  旧代码把 -12 当「该档不存在」立即降级 shd → 720P; shd 也被拒 → 返回空
-		  →「播放地址加载失败」。fhd 侥幸放行 → 1080P。三个现象同源。
-		  ★再看 cKey 复用: dump 里 10 组「同一 cKey 连发 fhd+shd」10/10 全被拒;
-		    唯一翻盘组 z000004jqew 是 ts 464→465 换了新 cKey 才成功。
-		    → 服务端对重复 cKey 的连续请求一律拒发。
-		  ★上一版误把「换新 cKey」读成「换备用域名」, 加了 3 个从未验证的域名,
-		    真机反馈「频繁播放地址解析失败 / 个别 720p」= 备用节点不给流, 且同秒
-		    8 次请求复用同一 cKey 全被拒。该误判已撤销。
-		  ✅本版: 只用 dump 里 31/31 条都证明有效的唯一节点; -12 时用【新 cKey】
-		    重试【同一档 fhd】最多 3 轮, 全拒才降 shd。不换域名、不 sleep、不换档,
-		    照搬官网「请求 fhd, 服务端给什么播什么」。首请求命中仍 1 次请求秒播。
-
-		9 点干净基线保持: 固定 guid / cKey 8.1 / defaultfmt=auto / 720P 硬底线 /
-		extended_param 拼链 / 三目录 / 首页推荐; 无前置探测、无累计 sleep。"""
 		import ssl, urllib.request, time, json
 		sdtfrom = '4330701'
 		_UA_BASE = ('Mozilla/5.0 (iPhone; CPU iPhone OS %s like Mac OS X) '
@@ -2617,15 +2140,8 @@ class Spider(Spider):  # 元类 默认的元类 type
 			'Connection': 'keep-alive',
 		}
 		ctx = ssl._create_unverified_context()
-		# ★★★只用 dump 里 31/31 条真实请求都证明会返回有效响应的那一个节点。
-		#   上一版加入的 3 个备用域名, 真机反馈「频繁播放地址解析失败」——它们不
-		#   返回可用流, 却把请求数从 2 拉到 8, 还让同秒内复用同一 cKey, 更糟。
 		_YSF_DOMAINS = ['playvv.yangshipin.cn']
 
-		# ★每次请求都必须拿到【唯一】的 ts/cKey。dump 里 10 组「同一 cKey 连发
-		#   fhd+shd」全部 10/10 被 -12; 唯一翻盘组(z000004jqew)是 ts 从 464→465
-		#   换了新 cKey 才成功。同秒时 ts 递增(最多领先实际时间几秒, 在服务端
-		#   时间容差内), 绝不等待、绝不重复 —— 零人为延迟。
 		_last_ts = [0]
 		def _fresh_ts():
 			ts = int(time.time())
@@ -2635,17 +2151,6 @@ class Spider(Spider):  # 元类 默认的元类 type
 			return ts
 
 		def _once(defn, domains, timeout):
-			'''请求某一档, 返回 (vh, url, rejected)。
-			   ★★★2026-11-23 壳子实时 dump(31 条)+真机反馈共同定稿:
-			     ① 服务端按 defn 只回【一条】vi: fhd→1080 / shd→720, 无多档乱序。
-			     ② 23/31 条是请求级拒发 exem=-12(ip=""/s="f"/无 vl), 与 vid、
-			        参数、请求头、guid、cKey 内容合法性全部无关。
-			     ③ 10 组「同一 cKey 连发两次」10/10 全被拒; 唯一翻盘是换了新 cKey。
-			        → 服务端对重复 cKey 的连续请求一律拒发。
-			     ④ 真机反馈: 加 3 个备用域名后「频繁解析失败」, 证明它们不可用。
-			   ★本版: 只用唯一已验证节点; -12 时用【新 cKey】重试【同一档 fhd】,
-			     最多 3 轮; 全拒才降 shd(同样策略)。不换域名、不换档、不 sleep。
-			     首请求命中仍是 1 次请求、零延迟、1080P 秒播。'''
 			guid = _YSP_DEVICE_GUID
 			_d = domains[0]
 			for attempt in range(3):
@@ -2657,14 +2162,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 					'guid':guid,'platform':sdtfrom,'vid':vid,'defn':defn,'charge':'0','defaultfmt':'auto',
 					'otype':'json','defnpayver':'1','appVer':'1.2.3','sphttps':'1','sphls':'1','spwm':'4',
 					'defsrc':'2','encryptVer':'8.1','sdtfrom':sdtfrom,'cKey':ck
-					# 不传 dtype / channel / adjust 才能拿到 MP4 直链(原文件口径, 已验证可播)
 				}
 				url = 'https://' + _d + '/playvinfo?' + urllib.parse.urlencode(params)
 				req = urllib.request.Request(url, headers=FULL_HDRS)
 				try:
 					raw = urllib.request.urlopen(req, timeout=timeout, context=ctx).read().decode('utf-8', errors='replace')
 				except Exception:
-					continue      # 网络异常, 下一轮换新 cKey 再试同一节点
+					continue
 				t = raw.strip()
 				if t.startswith('('): t = t[1:]
 				if t.endswith(')'): t = t[:-1]
@@ -2675,13 +2179,12 @@ class Spider(Spider):  # 元类 默认的元类 type
 					continue
 				payload, ep, fl_map = _ysp_play_payload(jo)
 				if payload.get('exem', -1) not in (0, 2):
-					# ★-12 是请求级拒发: 换新 cKey 重试【同一档】, 不换域名、不降级。
 					_ysp_diag('playvinfo', 'defn=%s exem=%s 第%d轮被拒, 新cKey重试同档'
 						% (defn, payload.get('exem'), attempt + 1))
 					continue
 				vi_list = (payload.get("vl") or {}).get("vi") or []
 				if not isinstance(vi_list, list): vi_list = []
-				cands = []        # (排序键, vh, 直链, fn) —— 一条都不丢
+				cands = []
 				for vi in vi_list:
 					if not isinstance(vi, dict): continue
 					try:
@@ -2694,18 +2197,16 @@ class Spider(Spider):  # 元类 默认的元类 type
 					if not _vh:
 						_dn = str(vi.get('defn') or '')
 						if _dn in fl_map: _vh = fl_map[_dn]
-					# fn 里的 gdvz 编号兜底(官网真实响应 u000014ccy5.gdvz10004.mp4)
 					_gd = 0
 					_gm = re.search(r'gdvz(\d+)', fn or '')
 					if _gm:
 						_gd = {'10004': 1080, '10003': 720, '10002': 480}.get(_gm.group(1), 0)
-					if _vh and _vh < 720: continue    # 720P 硬底线: 仅明确低于720时跳过该条
+					if _vh and _vh < 720: continue
 					if ep:
 						cand = (base + fn).rstrip('/') + '?vkey=' + fvkey
 						cand += ep if ep.startswith(('&','?')) else ('&' + ep)
 					else:
 						cand = base + fn + '?vkey=' + fvkey + '&sdtfrom=' + sdtfrom + '&guid=' + guid
-					# ★服务端标记 sl=1 的档最优先; 其次按实际高度; 认不出高度仍保留
 					_sel = 1 if str(vi.get('sl') or '') in ('1', 'True', 'true') else 0
 					_h = _vh or _gd
 					cands.append(((_sel, _h), _h, cand, (fn or '')[:30]))
@@ -2714,18 +2215,13 @@ class Spider(Spider):  # 元类 默认的元类 type
 					_ysp_diag('playvinfo', 'defn=%s 服务端下发%d档 %s -> 采用最高可用档 vh=%s'
 						% (defn, len(cands), [(c[1], c[3][:12]) for c in cands], cands[0][1]))
 					return (cands[0][1], cands[0][2], False)
-				return (None, 0, True)   # 响应有效但无可播流 -> 骨架降级
-			return (None, 0, False)  # 3 轮均被拒 / 网络异常
+				return (None, 0, True)
+			return (None, 0, False)
 
-		# ===== ① 官网同款: 一条 fhd 能力声明, 服务端给什么档就播什么档 =====
 		_vh, _u, _rej = _once("fhd", _YSF_DOMAINS, 8)
 		if _u:
 			return _u
 
-		# ===== ② 保底: 仅当 fhd 【3 轮换 cKey】都被拒, 才降一级请求 shd =====
-		#   ★真机反馈已证明「换备用域名」不可用, 本版只在同一节点用新 cKey 重试。
-		#   ★零前置探测、零 sleep: 首请求命中就是 1 次请求秒播; 只有被拒才重试,
-		#     请求数有界(fhd 3 + shd 3), 且每次都是快速 HTTP 200, 不转圈。
 		vh, u, _ = _once('shd', _YSF_DOMAINS, 8)
 		if u:
 			_ysp_diag('playvinfo', '可播直链 vh=%s defn=shd(fhd 全部节点被拒后降级)' % vh)
@@ -2733,22 +2229,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 		_ysp_diag('playvinfo', '★取流失败: fhd/shd 共 8 个节点均无有效 MP4 流, vid=%s' % vid)
 		return ''
 
-
-	# ============ 选集VIP轻量判定(单次playvinfo, exem判据, 约0.7s) ============
 	def _ysp_is_vip(self, vid, timeout=5):
-		# 仅对央视频vid(形如 z0000459kta / r000095lofp)判定
-		# ★判据修正(经免费《布鲁伊》与真VIP《人民的选择》完整请求头逐档对照实测确认):
-		#   服务端用【该档是否返回带完整fvkey的可播vl】表达能否完整免费播放:
-		#   - 免费可播: 至少一个档位返回 exem∈{0,2} 且 vl.vi 含完整fvkey(>50位)与取流url
-		#               → 判为免费(不标VIP); 如《布鲁伊》shd档 exem=2 em=null 带vh=720完整流
-		#   - 真付费:   所有有效档位(exem∈{0,2})均无vl(em=100仅错误码)或拿不到完整流
-		#               → 判为VIP; 如《人民的选择》各档 exem=2 em=100 无vl(get_ysp_mp4取流EMPTY)
-		#   ⚠不要用"exem=2一刀切判VIP": exem=2对带可播vl的免费剧同样成立(em=null),
-		#     这是此前"标VIP却能播放"误判的根因; 现判据与get_ysp_mp4取流能力严格一致
-		# 档位轮询 shd->fhd->sd(见 _YSP_DEFN_VIP): 官网多数节目 fhd 是会员档,
-		#   先探 shd 才能在"仅1080P收费/720P免费"时正确判为免费; 免费剧首档即定论。
-		#   ⚠此处顺序刻意与取流链不同, 不能为了"消除重复"合并成 fhd 优先,
-		#     否则遇 fhd 会员档就会在本函数第2个 return 处误判 VIP。
 		import random, string, ssl, urllib.request, urllib.parse, time, json
 		sdtfrom = '4330701'
 		_DEFNS = _YSP_DEFN_VIP
@@ -2787,20 +2268,15 @@ class Spider(Spider):  # 元类 默认的元类 type
 					jo = json.loads(s)
 					exem = jo.get('exem')
 					if exem not in (0, 2):
-							# 无有效档(-12=该档不存在/em=85): 换下一档
 							continue
-					# 有效档(exem∈{0,2}): 关键看是否给出带完整fvkey的可播vl
 					if jo.get('vl') and jo['vl'].get('vi'):
 						vi = jo['vl']['vi'][0]
 						fvkey = vi.get('fvkey') or ''
 						if len(fvkey) > 50 and vi.get('ul'):
-							# 带完整fvkey+取流url = 该档可完整免费播放 → 判免费(不标VIP)
 							return False
-					# 有效档但无完整流(仅em/errinfo, 或试看短fvkey): 属真付费/VIP
 					return True
 				except Exception:
 					continue
 			if attempt < 1 and defn == _DEFNS[-1]:
 				time.sleep(0.6)
-		# 全部档位轮询2轮仍无法判定(持续异常/全-12): 保守兜底判免费, 不误标VIP
 		return False

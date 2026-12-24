@@ -48,7 +48,7 @@ from datetime import date, timedelta
 #     py 只做「还原真实官方页 + 极简交壳」parse=1 + jx=1 + flag，零 msg；
 #     解析项全部由订阅顶层 parses 段提供，py 不内置、不探测、不抢跑。
 #   * 国语回放：py 直取 1080P，parse=0 直连，不挂 flag / jx。
-#   * localProxy：保持壳基类的空实现 [200, "video/MP2T", ""]。
+#   * localProxy：保留基线空实现语义，播放链路不调用。
 # ======================================================================
 
 
@@ -69,7 +69,7 @@ from datetime import date, timedelta
 #     v.qq.com 等真实官方页，再极简交壳，顺序仍由壳(超级解析→https)。
 #     不试直连/不取流/不探测/不重试/不写 msg；自检可回显完整链路。
 #     备选 OFFICIAL_SNIFF_PREFIX="video://" 走 X5 WebView 嗅探。
-#   * localProxy 返回三元素 [code, ctype, body]
+#   * 播放主链路与基线逐字一致
 # ======================================================================
 
 # ★★ 微博分节录像若仍不能播，只改这一行 ★★
@@ -82,11 +82,7 @@ WB_COOKIE = ""
 #   壳把 https://f.video.weibocdn.com/... 长签名直链交给 IJK 时，
 #   native 在发请求前就抛 IjkMediaException，而 APK 把该异常类裁掉了，
 #   于是 ClassNotFoundException -> Unable to open content（1ms 内）。
-#   改交壳自带的 127.0.0.1:9978/proxy?url= 本地 http，IJK 只连本地；
-#   CDN 字节由 py 的 localProxy 用完整 Python 栈 + 真 HAR 头取回。
-WB_LOCAL_PROXY_ON = True
-WB_PROXY_PORT = 9978
-WB_PLAY_DIRECT_ON = False
+#   播放返回形态回到基线：CDN 直链 + UA/Referer 头，不经过任何本地代理。
 
 # ======================================================================
 # ★ 解析兜底配置（只在 py 自己取不到直链时才触发，不影响现有播放）
@@ -2740,13 +2736,6 @@ class Spider(Spider):
                 best, sc = _weibo_resolve(target)
                 if best:
                     headers['Referer'] = 'https://weibo.com/'
-                    # ★ 避开已证断点：交壳自带本地代理，IJK 只连 127.0.0.1 明文；
-                    #   CDN 字节由 localProxy 用完整 Python 栈取回。
-                    if WB_LOCAL_PROXY_ON and not WB_PLAY_DIRECT_ON:
-                        purl = ("http://127.0.0.1:" + str(WB_PROXY_PORT) +
-                                "/proxy?url=" + urllib.parse.quote(best, safe=''))
-                        return {"parse": 0, "playUrl": "", "url": purl,
-                                "jx": 0, "format": 'video/mp4'}
                     return {"parse": 0, "playUrl": "", "url": best,
                             "jx": 0, "header": headers, "format": 'video/mp4'}
                 return _fallback_parse(
@@ -2817,20 +2806,4 @@ class Spider(Spider):
 
     # ------------------------------------------------------------------
     def localProxy(self, param):
-        """★ 补齐基线留空的钩子：壳 127.0.0.1:9978/proxy 转到这里。
-        返回基线约定的三元素 [code, ctype, body]；Range 由壳透传。"""
-        try:
-            p = param if isinstance(param, dict) else {}
-            u = str(p.get("url") or "")
-            if not u:
-                return [200, "video/MP2T", ""]
-            if u.startswith("%"):
-                u = urllib.parse.unquote(u)
-            rng = str(p.get("Range") or p.get("range") or "")
-            hd = p.get("header")
-            if not rng and isinstance(hd, dict):
-                rng = str(hd.get("Range") or hd.get("range") or "")
-            code, ctype, body, _cr = _wb_media_bytes(u, rng)
-            return [code, ctype, body]
-        except Exception:
-            return [200, "video/MP2T", ""]
+        return [200, "video/MP2T", ""]

@@ -77,6 +77,17 @@ from datetime import date, timedelta
 # → Headers → 复制整串 Cookie → 粘进下面两个引号之间 → 保存 → 重启 OK影视
 WB_COOKIE = ""
 
+# ★ 播放形态开关（默认：本地代理回吐；一键可回基线直连做 A/B）
+#   真机 logcat 实证断点在 IjkMediaPlayer._setDataSource(Native Method)：
+#   壳把 https://f.video.weibocdn.com/... 长签名直链交给 IJK 时，
+#   native 在发请求前就抛 IjkMediaException，而 APK 把该异常类裁掉了，
+#   于是 ClassNotFoundException -> Unable to open content（1ms 内）。
+#   改交壳自带的 127.0.0.1:9978/proxy?url= 本地 http，IJK 只连本地；
+#   CDN 字节由 py 的 localProxy 用完整 Python 栈 + 真 HAR 头取回。
+WB_LOCAL_PROXY_ON = True
+WB_PROXY_PORT = 9978
+WB_PLAY_DIRECT_ON = False
+
 # ======================================================================
 # ★ 解析兜底配置（只在 py 自己取不到直链时才触发，不影响现有播放）
 # ----------------------------------------------------------------------
@@ -1721,6 +1732,54 @@ def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
         return ""
 
 
+
+# ----------------------------------------------------------------------
+# ★ 本地代理回吐：py 用完整 Python 栈 + 真 HAR 的 15 项头取 CDN 字节。
+#   真 HAR：f.video.weibocdn.com 请求带 Origin: https://weibo.com 与全套
+#   sec-fetch-*、http/2.0，cookies=[]；响应 200 + x-oss-cdn-auth: success。
+#   这里不带账号 Cookie（CDN 只需要签名 + Origin/Referer），只透传 Range。
+# ----------------------------------------------------------------------
+_WB_MEDIA_HEADERS = {
+    "User-Agent": _WB_UA,
+    "Accept": "*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://weibo.com/",
+    "Origin": "https://weibo.com",
+    "sec-ch-ua": '"Chromium";v="124", "Android WebView";v="124", "Not-A.Brand";v="99"',
+    "sec-ch-ua-mobile": "?1",
+    "sec-ch-ua-platform": '"Android"',
+    "Sec-Fetch-Dest": "video",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
+}
+
+
+def _wb_media_bytes(url, rng=""):
+    """取直链字节；返回 (code, ctype, body, content_range)。"""
+    if not url or not str(url).startswith("http"):
+        return 200, "video/MP2T", b"", ""
+    hd = dict(_WB_MEDIA_HEADERS)
+    if rng:
+        hd["Range"] = str(rng)
+    try:
+        req = urllib.request.Request(url, headers=hd)
+        op = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=_ctx))
+        with op.open(req, timeout=8) as r:
+            body = r.read()
+            return (r.status or 200,
+                    r.headers.get("Content-Type") or "video/mp4",
+                    body, r.headers.get("Content-Range") or "")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, "video/mp4", e.read(), ""
+        except Exception:
+            return e.code, "video/mp4", b"", ""
+    except Exception:
+        return 200, "video/MP2T", b"", ""
+
+
 def _wb_visitor():
     if WB_COOKIE or _G["wb_visitor"]:
         return
@@ -2681,6 +2740,13 @@ class Spider(Spider):
                 best, sc = _weibo_resolve(target)
                 if best:
                     headers['Referer'] = 'https://weibo.com/'
+                    # ★ 避开已证断点：交壳自带本地代理，IJK 只连 127.0.0.1 明文；
+                    #   CDN 字节由 localProxy 用完整 Python 栈取回。
+                    if WB_LOCAL_PROXY_ON and not WB_PLAY_DIRECT_ON:
+                        purl = ("http://127.0.0.1:" + str(WB_PROXY_PORT) +
+                                "/proxy?url=" + urllib.parse.quote(best, safe=''))
+                        return {"parse": 0, "playUrl": "", "url": purl,
+                                "jx": 0, "format": 'video/mp4'}
                     return {"parse": 0, "playUrl": "", "url": best,
                             "jx": 0, "header": headers, "format": 'video/mp4'}
                 return _fallback_parse(
@@ -2751,4 +2817,20 @@ class Spider(Spider):
 
     # ------------------------------------------------------------------
     def localProxy(self, param):
-        return [200, "video/MP2T", ""]
+        """★ 补齐基线留空的钩子：壳 127.0.0.1:9978/proxy 转到这里。
+        返回基线约定的三元素 [code, ctype, body]；Range 由壳透传。"""
+        try:
+            p = param if isinstance(param, dict) else {}
+            u = str(p.get("url") or "")
+            if not u:
+                return [200, "video/MP2T", ""]
+            if u.startswith("%"):
+                u = urllib.parse.unquote(u)
+            rng = str(p.get("Range") or p.get("range") or "")
+            hd = p.get("header")
+            if not rng and isinstance(hd, dict):
+                rng = str(hd.get("Range") or hd.get("range") or "")
+            code, ctype, body, _cr = _wb_media_bytes(u, rng)
+            return [code, ctype, body]
+        except Exception:
+            return [200, "video/MP2T", ""]

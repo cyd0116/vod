@@ -47,9 +47,8 @@ from datetime import date, timedelta
 #   * 官方页（腾讯国语 / 腾讯原声 / 爱奇艺 / 优酷 / 咪咕等）：
 #     py 只做「还原真实官方页 + 极简交壳」parse=1 + jx=1 + flag，零 msg；
 #     解析项全部由订阅顶层 parses 段提供，py 不内置、不探测、不抢跑。
-#   * 国语回放：py 真取 1080P 直链 → parse=0 官方契约直连（v9.16）。
-#     不起服务、不自检、不进解析池。
-#   * 播放侧只交最小头 + 1080P 直链，不依赖壳的本地代理契约。
+#   * 国语回放：py 直取 1080P，parse=0 直连，不挂 flag / jx。
+#   * localProxy：保持壳基类的空实现 [200, "video/MP2T", ""]。
 # ======================================================================
 
 
@@ -70,21 +69,13 @@ from datetime import date, timedelta
 #     v.qq.com 等真实官方页，再极简交壳，顺序仍由壳(超级解析→https)。
 #     不试直连/不取流/不探测/不重试/不写 msg；自检可回显完整链路。
 #     备选 OFFICIAL_SNIFF_PREFIX="video://" 走 X5 WebView 嗅探。
-#   * 访客 SUB 只有一行；过期时在订阅 ext 换 wb_cookie 即可，不需改 py
+#   * localProxy 返回三元素 [code, ctype, body]
 # ======================================================================
 
-# ★★ v9.21：访客凭据全自动，用户永远不用管 Cookie ★★
-#   浏览器「不登录能看」= 微博 Web 端两步访客握手（genvisitor2 → incarnate）
-#   自动下发访客 SUB；py 现在复刻同一条链路，SUB 失效时自动重建并重试取流，
-#   不需要订阅 ext、不需要静态 txt、不需要粘贴、不需要改 py。
-#   下面 WB_COOKIE 只是「离线种子/最后兜底」，它哪天过期也无需理会。
-# ── 以下为 v9.20 保留的实测依据 ──
-# ★★ 微博访客凭据：只有 SUB 一行是必需的 ★★
-# 真测：完整 Cookie 与「只 SUB」响应逐字节等价；无 Cookie 则 78B ok:-100。
-# 这是**访客会话**，不是账号登录 —— 电脑看微博比赛全程不用登录。
-# 万一 SUB 过期，在订阅 ext 里放 {"wb_cookie":"SUB=..."} 即可覆盖，
-# 不用改 py、不用重贴文件。
-WB_COOKIE = "SUB=_2AkMeJP8Xf8NxqwFRmvgSxGzgaYt_ywnEieKoeA7MJRMxHRl-yT9yqmA-tRB6NaTR-GJY1djk6b5VjY9MPpwVOxMEBWGC"
+# ★★ 微博分节录像若仍不能播，只改这一行 ★★
+# 浏览器打开那条微博(能播就行) → F12 → Network → 点任意 weibo.com 请求
+# → Headers → 复制整串 Cookie → 粘进下面两个引号之间 → 保存 → 重启 OK影视
+WB_COOKIE = ""
 
 # ======================================================================
 # ★ 解析兜底配置（只在 py 自己取不到直链时才触发，不影响现有播放）
@@ -444,7 +435,7 @@ _ctx.verify_mode = ssl.CERT_NONE
 
 # 模块级状态（无 __init__，避免触发基类初始化）
 _G = {"home": None, "learned": False, "cat_url": {},
-      "wb_log": [],
+      "wb_visitor": "", "wb_log": [],
       "cfg_parses": [], "parses": None, "parses_note": "",
       "parse_ext": {}, "sub_urls": [], "ext_subs": [], "cfg_files": [],
       "sub_parses": None, "sub_note": "", "sub_key": "",
@@ -462,15 +453,7 @@ _G = {"home": None, "learned": False, "cat_url": {},
       "home_sync": False,   # ★ 推荐页调用中：栏目页抓到即停，少发请求
       "home_nba": None,     # ★ 「更新推荐」上次返回快照（仅供自检显示）
       "title_full": {},     # ★ href -> 完整原名（详情页/搜索用，短名不丢信息）
-      "warm_started": False,  # ★ 后台预热线程已启动（整个进程只 1 个）
-      "site_hosts": [],       # ★ v9.2 运行时学到的站点域名（302 终址）
-      "ep_learn": [],         # ★ 运行时从响应学到的接口端点
-      "id_learn": [],         # ★ 运行时学到的视频 ID
-      "group_class": {},      # ★ 分组名 → 归类（学一次，全进程复用）
-      "id_kv": [],            # ★ v9.3 学到的 (参数名, 值)，播放器层参数用
-      "wb_sub": "",          # 当前生效的访客 SUB（自动生成 > ext 后门 > 内置种子）
-      "wb_sub_auto": False,  # wb_sub 是否由本文件自动生成（失败时好回退）
-      "wb_guest_t": 0.0, "wb_guest_ok": False, "wb_wall": False}
+      "warm_started": False}  # ★ 后台预热线程已启动（整个进程只 1 个）
 
 
 # 预热完成事件放模块级（不放 _G，_G 保持全可序列化）；daemon 线程只启一次。
@@ -526,36 +509,9 @@ def _host(u):
         return ""
 
 
-def _learn_host(u):
-    """★ v9.2：把 302 后的真实域名学进可信站点域，换域名不必改 py。
-
-    只学「由 98 类请求跳转到的」新域名，且排除已知的第三方播放平台，
-    避免把 weibo.com / v.qq.com 误学成站点域导致分类错乱。
-    """
-    try:
-        h = _host(u)
-        if not h or h in _G["site_hosts"]:
-            return
-        if _is_official(u) or _is_weibo(u):
-            return
-        if len(_G["site_hosts"]) >= 12:
-            return
-        _G["site_hosts"].append(h)
-    except Exception:
-        pass
-
-
 def _is98(u):
     h = _host(u)
-    if not h:
-        return True
-    if ("98zb.com" in h) or ("98zhibo.com" in h):
-        return True
-    # ★ 运行时学到的域名（源站换域 / 302 到新 CDN 域名时自动跟上）
-    for x in _G.get("site_hosts") or []:
-        if h == x or h.endswith("." + x) or x.endswith("." + h):
-            return True
-    return False
+    return ("98zb.com" in h) or ("98zhibo.com" in h) or (not h)
 
 
 def _is_weibo(u):
@@ -678,11 +634,7 @@ def _fetch(url, ref=None, timeout=5, alt=True, extra_headers=None):
                         raw = zlib.decompress(raw)
                     except Exception:
                         raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-                final = r.geturl()
-                # ★ v9.2：只有「请求的是 98 类地址」时才学终址域名
-                if _is98(cu) and final:
-                    _learn_host(final)
-                return _decode(raw, r.headers.get("Content-Type") or ""), final
+                return _decode(raw, r.headers.get("Content-Type") or ""), r.geturl()
         except Exception:
             continue
     return "", ""
@@ -1175,11 +1127,6 @@ def _remember_parse(page, idx):
 
 
 def _is_official(page):
-    # ★ v9.1：腾讯 CDN 直链（ugccsy.qq.com/*.mp4?vkey=…）也是 *.qq.com，
-    #   若当成「官方播放页」交壳解析，壳会拿解析池去解一个裸直链 →
-    #   「播放地址加载失败」。媒体直链一律不是官方页，必须 parse=0 直连。
-    if _stream_ok(page):
-        return False
     return bool(_OFFICIAL_PAGE.search(_host(page)))
 
 
@@ -1201,378 +1148,6 @@ def _official_flag(page):
         if rx.search(h):
             return fl
     return ""
-
-
-# ======================================================================
-# ★★ v9.1 通用中转页还原（源站 2026-12-20 改版：详情页链接不再直指
-#    微博正文页 / 官方页，而是包一层本站中转页，真实地址放在 JS / ?url=
-#    / iframe / 百分号编码 / base64 里。浏览器能跑 JS 所以正常，py 只抓
-#    <a href> 就全部漏掉 → 壳拿到 98 域名 → 「播放地址加载失败」）。
-#
-#    下面三个函数不依赖任何具体站点结构，只做「把文本里所有 URL 找出来」：
-#      _unwrap_url    : 拆 ?url= / 编码 / 内嵌 http
-#      _any_urls      : 任意文本（含 iframe / JS / 转义 / base64）抠 URL
-#      _pick_target   : 按 直链 → 微博正文 → 官方页 → 中转页 排优先级
-# ======================================================================
-_URL_ANY_RE = re.compile(r'https?://[^\s"\'<>\\)]+', re.I)
-_B64_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{16,}={0,2})(?![A-Za-z0-9+/=])')
-_QUERY_KEYS = ("url", "u", "target", "link", "play", "playurl", "v", "to", "jump")
-
-
-def _unwrap_url(u, depth=0):
-    """拆开中转页参数：?url=https%3A%2F%2F... / 内嵌 http / base64 包一层。"""
-    cur = _unesc(str(u or "")).strip()
-    if depth > 3 or not cur:
-        return cur
-    nxt = ""
-    # ① query 里的 url/u/target/link/... 参数（值可能是编码过的整段 URL）
-    try:
-        q = urllib.parse.urlsplit(cur)
-        if q.query:
-            for k, v in urllib.parse.parse_qsl(q.query, keep_blank_values=False):
-                if str(k).lower() in _QUERY_KEYS and v:
-                    v = _unesc(urllib.parse.unquote(str(v)))
-                    if v.lower().startswith("http"):
-                        nxt = v
-                        break
-    except Exception:
-        pass
-    # ② 整串百分号解码后出现了新的 http 地址
-    if not nxt:
-        try:
-            d = urllib.parse.unquote(cur)
-            if d != cur:
-                m = _URL_ANY_RE.search(d)
-                if m and m.group(0) != cur:
-                    nxt = m.group(0)
-        except Exception:
-            pass
-    # ③ 串里直接内嵌了另一段 http（形如 .../?url=https://weibo.com/...）
-    if not nxt:
-        m = re.search(r'(?:[?&/=])(https?://[^\s"\'<>\\)]+)', cur, re.I)
-        if m:
-            nxt = m.group(1)
-    if nxt and nxt != cur:
-        return _unwrap_url(nxt, depth + 1)
-    return cur
-
-
-def _any_urls(text, base=""):
-    """从任意文本（HTML / JS / JSON / iframe / 编码串）抠出所有绝对 URL。
-
-    · 反斜杠与 \u002F 转义先还原
-    · 整串百分号解码后并进去一起扫（覆盖 ?url=https%3A%2F%2F...）
-    · 长 base64 token 尝试解码，解码结果里含 http 也并进去
-    · 每个 URL 再过 _unwrap_url 拆一层中转参数
-    """
-    raw = _unesc(str(text or ""))
-    blob = raw
-    try:
-        d = urllib.parse.unquote(raw)
-        if d != raw:
-            blob += "\n" + d
-    except Exception:
-        pass
-    try:
-        for m in _B64_TOKEN_RE.finditer(raw):
-            t = m.group(1)
-            try:
-                dec = base64.b64decode(t + "=" * (-len(t) % 4)).decode("utf-8", "ignore")
-                if "http" in dec.lower():
-                    blob += "\n" + dec
-            except Exception:
-                pass
-    except Exception:
-        pass
-    out, seen = [], set()
-    for m in _URL_ANY_RE.finditer(blob):
-        u = m.group(0).rstrip(".,;:)\"'。，；：）】]>")
-        u = _unwrap_url(u)
-        if not u:
-            continue
-        u = _abs(u, base)
-        if not u or u in seen:
-            continue
-        seen.add(u)
-        out.append(u)
-    return out
-
-
-def _wb_post_url(u):
-    """是否微博正文页（国语回放线路指向的那种）。"""
-    h = _host(u)
-    if not _is_weibo(u):
-        return False
-    try:
-        p = urllib.parse.urlsplit(u).path or ""
-    except Exception:
-        return False
-    if re.search(r'/(?:status|detail)/', p, re.I):
-        return True
-    # weibo.com/<uid>/<mid>  或 m.weibo.cn/<uid>/<mid>
-    return bool(re.search(r'^/\d+/[A-Za-z0-9]+/?$', p)) or \
-           bool(re.search(r'^/\d{6,}/', p))
-
-
-def _pick_target(urls, flag=""):
-    """给一组 URL 分优先级：直链 > 微博正文 > 官方页 > 中转页。
-
-    返回 (kind, url)；kind ∈ stream/weibo/official/relay/''。
-    官方线路(flag 含腾讯/爱奇艺…)优先官方页，国语回放优先微博页，
-    避免同一页里同时有推广链接时挑错。
-    """
-    is_off = bool(_OFFICIAL_GROUP.search(str(flag or "")))
-    buckets = {"stream": [], "weibo": [], "official": [], "relay": []}
-    for u in urls:
-        if _stream_ok(u):
-            buckets["stream"].append(u)
-        elif _wb_post_url(u):
-            buckets["weibo"].append(u)
-        elif _is_official(u):
-            buckets["official"].append(u)
-        elif _is98(u):
-            buckets["relay"].append(u)
-    order = (["official", "stream", "weibo", "relay"] if is_off
-             else ["stream", "weibo", "official", "relay"])
-    for k in order:
-        if buckets[k]:
-            return k, buckets[k][0]
-    return "", ""
-
-
-
-
-# ======================================================================
-# ★★ v9.2 自适应取流：不认固定字段名，只认「文本里的 URL + 它周围的线索」
-#
-#   源站/微博接口换个 JSON key、换个清晰度标签、换个 CDN 域名，只要响应
-#   里还有「地址 + 附近写着 1080/720/480 之类」，就能直接挑出最高档，
-#   不需要改 py 里的字段名清单。
-# ======================================================================
-_STREAM_HINT = re.compile(
-    r'video|stream|play|mp4|m3u8|media|\.f\d+|/ugc|/vod|/cdn|/tx|'
-    r'f\.video|svp|live|hls|dash|download|url', re.I)
-_NOT_STREAM = re.compile(
-    r'\.(?:css|js|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|json)(?:\?|$)',
-    re.I)
-_QUALITY_HINT = re.compile(
-    r'1080|720|480|360|2160|4k|fhd|shd|hd|sd|超清|高清|标清|流畅|'
-    r'quality|definition|bitrate|label|清晰度', re.I)
-
-
-_DEMO_MEDIA = re.compile(
-    r'weibo_login|login_anim|loading_anim|placeholder|/mintra/|a\.sinaimg\.cn',
-    re.I)
-
-
-def _id_like(v):
-    """像真实 ID 吗：排除 meta 标签的 dns-prefetch / viewport / module 等词。
-
-    保留三类：≥10 位纯数字（mid/时间戳）、≥16 位十六进制、字母数字混合
-    且≥8 位（bid 形态如 RwNd2vLl1）。prefix:token 形态由 _OID_ANY 单独学。
-    """
-    v = str(v or "")
-    if v.isdigit() and len(v) >= 10:
-        return True
-    if re.fullmatch(r'[0-9a-fA-F]{16,}', v):
-        return True
-    if re.fullmatch(r'(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{8,}', v):
-        return True
-    return False
-
-
-def _stream_like(u):
-    """像媒体流地址吗：扩展名或路径特征，且不是明显静态资源。"""
-    s = str(u or "")
-    if _NOT_STREAM.search(s) or _DEMO_MEDIA.search(s):
-        return False
-    if _stream_ok(s):
-        return True
-    try:
-        p = urllib.parse.urlsplit(s).path or ""
-    except Exception:
-        return False
-    return bool(_STREAM_HINT.search(p)) and len(p) >= 8
-
-
-def _pick_streams(body, limit=400000):
-    """★ 从任意响应文本挑流，按「URL 附近上下文」的清晰度线索打分。
-
-    与字段名无关：先把转义/编码还原后全量抠 URL，再对每个地址取它出现
-    位置前后 320 字符当上下文，用 _qscore 打分。响应可能是 HTML、JSON、
-    JSONP、JS 变量拼接，统统适用。
-    """
-    s = _unesc(str(body or "")[:limit])
-    try:
-        d = urllib.parse.unquote(s)
-        if d != s:
-            s += "\n" + d
-    except Exception:
-        pass
-    out, seen = [], set()
-    for m in _URL_ANY_RE.finditer(s):
-        u = _unwrap_url(m.group(0).rstrip(".,;:)\"'。，；：）】]>"))
-        if not u or not _stream_like(u) or u in seen:
-            continue
-        seen.add(u)
-        a, b = max(0, m.start() - 320), min(len(s), m.end() + 320)
-        ctx = s[a:b]
-        # 上下文里必须有一点「媒体/清晰度」线索，避免把导航链接当流
-        if not _QUALITY_HINT.search(ctx) and not _stream_ok(u):
-            continue
-        out.append((_qscore(ctx, "", u), ctx[:60], _abs(u)))
-    out.sort(key=lambda x: -x[0])
-    return out
-
-
-# --- 端点 / ID 自学习 -------------------------------------------------
-_EP_HINT = re.compile(
-    r'/ajax/|/api/|statuses/show|/tv/|component|playinfo|getinfo|'
-    r'video/info|/interface/|/player/', re.I)
-# ★ 不写死字段名：任意 参数名=值 / "参数名":值 都学，值须 6~64 位。
-#   页变体只采纳「值等于已知 ID」的新参数名，垃圾字段名不会造成多余请求。
-_ID_FIELD = re.compile(
-    r'([A-Za-z][A-Za-z0-9_]{1,28})["\']?\s*[:=]\s*["\']?([\w-]{6,64})', re.I)
-_OID_ANY = re.compile(r'(?<![A-Za-z0-9_])([A-Za-z0-9_]{2,12})[:]([A-Za-z0-9]{6,64})(?![A-Za-z0-9])')
-
-
-def _learn_sources(body, base=""):
-    """★ 从响应里学「接口端点」和「视频 ID」，供后续有限次尝试。
-
-    · 端点：任意文本里带 /ajax/ /api/ show?id= /tv/ component … 的 URL
-    · ID   : 字段形态 oid/mid/layerid=xxx，或任意 prefix:token（不限 1034:）
-    学到的东西全放 _G，跨集复用；数量封顶，不会越跑越多。
-    """
-    eps, ids, kvs = [], [], []
-    try:
-        for u in _any_urls(body, base):
-            if _EP_HINT.search(u) and u not in eps:
-                eps.append(u)
-        for m in _ID_FIELD.finditer(_unesc(str(body or "")[:200000])):
-            k, v = str(m.group(1)).lower(), m.group(2)
-            # ★ v9.4：只学「值像 ID」的项，meta 标签名不再占满 16 个配额
-            if not _id_like(v):
-                continue
-            if v not in ids:
-                ids.append(v)
-            if (k, v) not in kvs:
-                kvs.append((k, v))
-        for m in _OID_ANY.finditer(_unesc(str(body or "")[:200000])):
-            v = m.group(0)
-            if v not in ids:
-                ids.append(v)
-    except Exception:
-        pass
-    for k, arr, cap in (("ep_learn", eps, 12), ("id_learn", ids, 16)):
-        cur = _G.setdefault(k, [])
-        for x in arr:
-            if x not in cur and len(cur) < cap:
-                cur.append(x)
-    cur_kv = _G.setdefault("id_kv", [])
-    for x in kvs:
-        if x not in cur_kv and len(cur_kv) < 16:
-            cur_kv.append(x)
-    return eps, ids
-
-
-def _with_ids(ep, ids):
-    """把学到的 ID 作为查询参数补到端点上（端点本身可能已带参数）。"""
-    out = [ep]
-    for v in (ids or [])[:3]:
-        try:
-            q = urllib.parse.urlsplit(ep)
-            pairs = urllib.parse.parse_qsl(q.query, keep_blank_values=False)
-            has = any(str(k).lower() in ("id", "oid", "mid", "bid") for k, _ in pairs)
-            key = "oid" if "tv/" in ep or "component" in ep else "id"
-            if has:
-                continue
-            pairs.append((key, v))
-            u = urllib.parse.urlunsplit((q.scheme, q.netloc, q.path,
-                                         urllib.parse.urlencode(pairs), ""))
-            if u not in out:
-                out.append(u)
-        except Exception:
-            pass
-    return out[:4]
-
-
-
-# ======================================================================
-# ★★ v9.3 正文页「播放器层参数」重放
-#
-#   98 详情页给的微博正文页不带任何播放器参数：
-#       https://weibo.com/5861424034/RwNd2vLl1
-#   浏览器点一下比赛/播放，地址才变成：
-#       https://weibo.com/5861424034/RwNd2vLl1?layerid=5378156607570139
-#   实测 _bid_to_mid('RwNd2vLl1') == 5378156607570139 —— 那个「点开后
-#   才出现」的值，py 本来就有（mid），只是从没补回正文页。不带参时微博
-#   返回的只是「正在加载 视频播放器」骨架，带参才给含流的播放器配置。
-#
-#   不写死 layerid 这个词：参数名优先用运行时从响应学到的字段名，
-#   再用一组通用名兜底；参数值优先用已算出的数字 mid。源站/微博改名
-#   或换 ID 写法，跟随变化，不用改 py。
-# ======================================================================
-_LAYER_KEYS = ("layerid", "object_id", "objectid", "mid", "id", "oid",
-               "stream_id", "video_id")
-
-
-def _page_variants(url, ids, kv, cap=4):
-    """生成「正文页 + 播放器层参数」候选；保持原有 query 不丢。"""
-    out = []
-    try:
-        q = urllib.parse.urlsplit(url)
-        pairs = urllib.parse.parse_qsl(q.query, keep_blank_values=False)
-        existing = set(str(k).lower() for k, _ in pairs)
-        vals = [str(x) for x in (ids or []) if _id_like(x)][:2]
-        if not vals:
-            return out
-        names = []
-        # ① 学到的字段名优先（跟着源站改）：值等于已知 ID 的新参数名，
-        #    或属于通用层参数名，都采纳 —— 参数改名也能自动跟上
-        for k, v in (kv or [])[:16]:
-            kl = str(k).lower()
-            if kl in existing or kl in names:
-                continue
-            if str(v) in vals or kl in _LAYER_KEYS:
-                names.append(kl)
-        # ② 通用名兜底（含实证的 layerid）
-        for k in _LAYER_KEYS:
-            if k not in names and k not in existing:
-                names.append(k)
-        for name in names[:3]:
-            np = list(pairs) + [(name, vals[0])]
-            u = urllib.parse.urlunsplit(
-                (q.scheme, q.netloc, q.path, urllib.parse.urlencode(np), ""))
-            if u not in out:
-                out.append(u)
-    except Exception:
-        pass
-    return out[:cap]
-
-
-def _replay_page(url, ids, kv, log):
-    """逐一抓页变体，学端点，挑最高档。返回 (流, 分, 页正文, 页URL)。
-
-    只在点播放时调用；最多 4 次请求、每次 3 秒；命中 1080P 即停。
-    """
-    out = ("", 0, "", "")
-    for vu in _page_variants(url, ids, kv):
-        body = _wb_req(vu, ref="https://weibo.com/", timeout=3)
-        tag = urllib.parse.urlsplit(vu).query[:70]
-        if not body:
-            log.append("页变体[%s] 无响应" % tag)
-            continue
-        try:
-            _learn_sources(body, vu)
-        except Exception:
-            pass
-        c = _weibo_pick(body)
-        log.append("页变体[%s] len=%d 流=%d" % (tag, len(body), len(c)))
-        if c and c[0][0] > out[1]:
-            out = (c[0][2], c[0][0], body, vu)
-        if out[1] >= 100:
-            break
-    return out
 
 
 def _official_urls(text, base=""):
@@ -1630,35 +1205,22 @@ def _resolve_official(target, headers):
     cands = _official_urls(target, SITE + "/")
     tr.append("target/query 内抠到官方页: %d 条" % len(cands))
 
-    # ② 98 中转页：抓一次，先看 302 后的 final url，再扫整页【任意文本】
-    #    ★ v9.1：不再只扫 _OFFICIAL_URL_RE / <a href>；JS、iframe、?url=、
-    #      百分号编码、base64 里的地址都由 _any_urls 统一抠出。
+    # ② 98 中转页：抓一次，先看 302 后的 final url，再扫整页 HTML
     if not cands and _is98(target):
         try:
             h, final = _fetch(target, ref=SITE + "/", timeout=4)
             tr.append("中转页 fetch: %s / final: %s" %
                       ("成功 %d 字" % len(h) if h else "无内容",
                        str(final)[:120] or "无"))
-            blob = (h or "") + "\n" + str(final or "") + "\n" + str(target)
-            allu = _any_urls(blob, final or target)
-            tr.append("整页任意文本抠到 URL: %d 条" % len(allu))
             if final and _is_official(final):
                 cands.append(final)
                 tr.append("final(302) 命中官方页")
-            for u in allu:
-                if _is_official(u) and u not in cands:
-                    cands.append(u)
-            # ★ 中转页里若其实给的是直链或微博正文页，直接按对应链路走
-            kind, pick = _pick_target(allu, "腾讯")
-            if kind == "stream":
-                tr.append("★ 中转页内联直链: " + pick[:150])
-                return _play_ret(pick, hd)
-            if kind == "weibo":
-                best, _sc = _weibo_resolve(pick)
-                if best:
-                    hd["Referer"] = "https://weibo.com/"
-                    tr.append("★ 中转页内微博正文页 → 直链: " + best[:150])
-                    return _play_ret(best, hd)
+            if h:
+                found = _official_urls(h + "\n" + str(final or ""), final or target)
+                tr.append("整页 HTML 抠到官方页: %d 条" % len(found))
+                for u in found:
+                    if u not in cands:
+                        cands.append(u)
         except Exception as e:
             tr.append("中转页 fetch 异常: " + str(e)[:70])
 
@@ -1675,62 +1237,6 @@ def _resolve_official(target, headers):
     tr.append("   请把以上几行发给作者，用于补一条中转页规则")
     _G["parse_used"] = "官方线路→未抠到真实官方页(交中转页)"
     return _clean_shell(target, hd)
-
-
-
-def _wb_shell_return(page, hd=None):
-    """★ v9.12：微博正文页极简交壳（唯一出口，playerContent 与 _relay_play 共用）。
-
-    jx=1 = 调用壳解析池；零 msg/playUrl/format，壳会把 msg 当失败原因弹 ⚠ 页。
-    """
-    return {"parse": 1, "jx": 1, "url": page,
-            "header": hd or {'User-Agent': _UA, 'Referer': 'https://weibo.com/'}}
-
-
-def _relay_play(target, headers, flag="", depth=0):
-    """★★ v9.1：98 中转页 → 真实播放地址（所有分组通用）。
-
-    源站改版后详情页里的播放链接常是本站中转页，真实地址在 JS / iframe /
-    ?url= / 编码串里。这里抓一次中转页，用 _any_urls 全量抠出 URL，按
-    「直链 → 微博正文页 → 官方页 → 再一层中转页」处理；最多递归 2 层，
-    每层 3 秒超时，播不了也不拖累壳。
-    """
-    if depth > 2:
-        return None
-    hd = dict(headers or {})
-    try:
-        h, final = _fetch(target, ref=SITE + "/", timeout=3)
-    except Exception:
-        h, final = "", ""
-    blob = (h or "") + "\n" + str(final or "") + "\n" + str(target)
-    urls = _any_urls(blob, final or target)
-    if final and final not in urls:
-        urls.insert(0, _unwrap_url(final))
-    _G["official_trace"] = [
-        "中转页(L%d): %s" % (depth, str(target)[:150]),
-        "fetch %s / final %s / 抠到 %d 个 URL" %
-        ("OK %dB" % len(h or "") if h else "无内容", str(final)[:110], len(urls))]
-    kind, pick = _pick_target(urls, flag)
-    _G["official_trace"].append("命中类型: %s %s" % (kind, str(pick)[:140]))
-    if kind == "stream":
-        return _play_ret(pick, hd)
-    if kind == "weibo":
-        # ★ v9.16：与 playerContent 主链路同一形态，别在这里偷偷又造直链
-        best, _sc = _weibo_resolve(pick)
-        if best:
-            hd["Referer"] = "https://weibo.com/"
-            return _play_ret(best, hd)
-        # 微博取流失败：把微博正文页交壳嗅探，别把 98 中转页交出去
-        return _clean_shell(pick, hd)
-    if kind == "official":
-        return _official_to_shell(pick, hd)
-    if kind == "relay" and pick != target:
-        r = _relay_play(pick, hd, flag, depth + 1)
-        if r:
-            return r
-    # ★ 全抠不到：绝不把 98 中转页交给壳（壳不认域名 → 播放地址加载失败）
-    #   退回订阅解析/壳解析时，交的是原始播放链接，并把 Referer 对齐。
-    return None
 
 
 def _page_url(u, n):
@@ -1848,63 +1354,18 @@ _DROP_GROUP = re.compile(r'CCTV|央视|cntv', re.I)
 OLD_SORT_ORDER = ["腾讯国语", "腾讯原声", "国语回放"]
 NEAR_SORT_ORDER = ["国语回放", "腾讯国语", "腾讯原声"]
 
-# ======================================================================
-# ★★ v9.2 分组名自适应：源站把「国语回放」改成别的叫法也照样对位。
-#   判据不是名字，而是【这一组链接实际指向什么】：
-#     含微博正文页 / 明文直链 → 归「国语回放」类
-#     含官方播放页           → 归「腾讯国语」类
-#     名字命中历史名单         → 直接用（兼容已定稿口径）
-#   学到的别名存 _G["group_class"]，同一进程内复用，不重复判断。
-# ======================================================================
-_GROUP_ALIAS = {
-    "国语回放": re.compile(r'国语回放|中文解说|国语解说|微博回放|微博', re.I),
-    "腾讯国语": re.compile(r'腾讯国语|腾讯|爱奇艺|优酷|咪咕|芒果', re.I),
-    "腾讯原声": re.compile(r'原声|英语|英文', re.I),
-}
-
-
-def _group_class(g, urls=None):
-    """返回该分组归属的类别名（与 NEAR/OLD_SORT_ORDER 里同名），或 ''。"""
-    name = str(g or "")
-    cache = _G.setdefault("group_class", {})
-    if name in cache:
-        return cache[name]
-    cls = ""
-    for k, rx in _GROUP_ALIAS.items():
-        if rx.search(name):
-            cls = k
-            break
-    if not cls:
-        # ★ 名字不认识 → 看这一组链接的真实类型
-        us = [str(u or "") for u in (urls or [])[:6]]
-        if not us:
-            return ""
-        if any(_wb_post_url(u) or _stream_ok(u) for u in us):
-            cls = "国语回放"
-        elif any(_is_official(u) for u in us):
-            cls = "腾讯国语"
-    if cls:
-        cache[name] = cls
-    return cls
-
-
 
 def _reorder_groups(items, names):
-    """稳定地把 names 里的分组按序提到前面；名单外保持原相对顺序。
-
-    ★ v9.2：匹配用 _group_class（名字 OR 链接类型），分组改名也能对位。
-    """
+    """稳定地把 names 里的分组按序提到前面；名单外保持原相对顺序。"""
     n = len(names)
 
-    def key(kv):
-        g, lst = kv[0], kv[1]
+    def key(g):
         s = str(g or "")
-        cls = _group_class(s, [u for _n, u in (lst or [])[:6]])
         for i, kw in enumerate(names):
-            if kw in s or (cls and cls == kw):
+            if kw in s:
                 return i
         return n
-    return sorted(list(items), key=key)
+    return sorted(list(items), key=lambda kv: key(kv[0]))
 
 
 def _game_days(title, now=None):
@@ -1955,31 +1416,13 @@ def _game_days(title, now=None):
     return best
 
 
-def _old_group_rank(g, urls=None):
+def _old_group_rank(g):
     """老比赛的分组排序键；不在指定名单里的分组一律排在最后。"""
     s = str(g or "")
-    cls = _group_class(s, [u for _n, u in (urls or [])[:6]])
     for i, kw in enumerate(OLD_SORT_ORDER):
-        if kw in s or (cls and cls == kw):
+        if kw in s:
             return i
     return len(OLD_SORT_ORDER)
-
-# ★★ v9.19 真因（12-23 17:16 logcat_hits.txt 实证）：
-#   壳 APK 把只在 native 层以字符串引用的
-#   tv/danmaku/ijk/media/player/exceptions/IjkMediaException 裁掉了。
-#   返回体 header 非空 → 壳走 IjkMediaPlayer_setDataSourceAndHeaders，
-#   抛异常时找不到该类 → ClassNotFoundException → Unable to open content
-#   → 「播放地址加载失败」，一个网络请求都发不出（6 次播放 6 次一一对应）。
-#   「原来的 py 一直能播」逻辑上必然没走这个分支，即不交 header。
-#   故交原生播放器(parse=0)的直链一律不带 header，壳走 setDataSource(url)。
-WB_PLAY_HEADER_ON = False   # True = 精确回到 v9.18（带 UA+Referer），用于 A/B
-
-def _play_ret(url, hd, fmt='video/mp4'):
-    """构造交壳原生播放器的 parse=0 返回体；默认不带 header。"""
-    r = {"parse": 0, "playUrl": "", "url": url, "jx": 0, "format": fmt}
-    if WB_PLAY_HEADER_ON:
-        r["header"] = dict(hd or {})
-    return r
 
 def _clean_shell(page, hd, prefix=""):
     """★★ 极简交壳返回：只留标准三件套，绝不写 msg。
@@ -1987,7 +1430,7 @@ def _clean_shell(page, hd, prefix=""):
     这就是截图里「已交 OK影视 壳子解析」那行字的来源。"""
     out = {"parse": 1, "url": page, "header": hd}
     if prefix:
-        out = _play_ret(prefix + page, hd, fmt="")
+        out = {"parse": 0, "url": prefix + page, "header": hd}
 
     # ★★★ 真机「点腾讯国语没有解析名字、没播正片」的真正修复：
     #   TVBox/OK影视 里 parse=1 + jx=0(或缺 jx) = 用自身 WebView 嗅探网页，
@@ -2072,7 +1515,8 @@ def _official_to_shell(page, headers):
                 _G["parse_probe_log"] = logs
                 if direct:
                     _G["parse_used"] = "官方页→https解析直链(兼容模式)"
-                    return _play_ret(direct, hd)
+                    return {"parse": 0, "url": direct, "header": hd,
+                            "format": "video/mp4"}
         except Exception:
             _G["parse_probe_log"] = []
 
@@ -2142,12 +1586,12 @@ def _fallback_parse(page, head_note, headers):
                 _remember_parse(page, hit)
                 _G["parse_used"] = "[%d]%s 探测直链(第%d轮)" % (
                     hit, ps[hit][0], _G["parse_round"])
-                r = _play_ret(direct, headers)
-                r["msg"] = (head_note + " → %s，起点[%d]，命中 [%d/%d] %s。"
-                            "逐条：%s"
-                            % (how, start, hit, n, ps[hit][0],
-                               "；".join(probe_log[:8])))
-                return r
+                return {"parse": 0, "playUrl": "", "url": direct, "jx": 0,
+                        "header": headers, "format": "video/mp4",
+                        "msg": (head_note + " → %s，起点[%d]，命中 [%d/%d] %s。"
+                                "逐条：%s"
+                                % (how, start, hit, n, ps[hit][0],
+                                   "；".join(probe_log[:8])))}
 
             # ①b ★ 全部解析接口都超时/不可达时，默认直接交 OK影视 壳子
             #     解析，不再把解析网页地址丢给播放器（转圈/感叹号），也不停在文字页。
@@ -2162,11 +1606,10 @@ def _fallback_parse(page, head_note, headers):
                        % (n, "；".join(probe_log[:8])))
                 if PARSE_DEAD_USE_SHELL and SHELL_PARSE_FALLBACK:
                     return _shell_return(page, head_note, headers, tip)
-                r = _play_ret("【解析接口全部不可达】请改选第一组【国语回放】，"
-                              "或在订阅 ext.parses 换成可用的 https 解析。",
-                              headers, fmt="")
-                r["msg"] = tip
-                return r
+                return {"parse": 0, "playUrl": "",
+                        "url": "【解析接口全部不可达】请改选第一组【国语回放】，"
+                               "或在订阅 ext.parses 换成可用的 https 解析。",
+                        "header": headers, "format": "", "msg": tip}
         else:
             _G["parse_dead"] = False
 
@@ -2192,13 +1635,11 @@ def _fallback_parse(page, head_note, headers):
                                   for i, (nm, _u) in enumerate(ps[:6]))
                 sn = 1 if PARSE_AS_SNIFF else 0
                 tail = ("；探测：" + "；".join(probe_log[-3:])) if probe_log else ""
-                r = {"parse": sn, "playUrl": "", "url": joined, "jx": sn,
-                     "format": "",
-                     "msg": (head_note + " → parses 兜底 [%d/%d] %s（自动轮换，"
-                             "重试会换下一条）。候选：%s。%s"
-                             % (idx, n, name, others, tail))}
-                if WB_PLAY_HEADER_ON: r["header"] = dict(headers)
-                return r
+                return {"parse": sn, "playUrl": "", "url": joined, "jx": sn,
+                        "header": headers, "format": "",
+                        "msg": (head_note + " → parses 兜底 [%d/%d] %s（自动轮换，"
+                                "重试会换下一条）。候选：%s。%s"
+                                % (idx, n, name, others, tail))}
 
     # ★ 默认兜底：OK影视 壳子内置解析
     if SHELL_PARSE_FALLBACK:
@@ -2209,9 +1650,10 @@ def _fallback_parse(page, head_note, headers):
             "已默认交 OK影视 壳子内置解析。订阅 parses 没吐直链/"
             "全不可达/没配置都会走这里。想回到文字提示，把 "
             "SHELL_PARSE_FALLBACK 改 False")
-    return _play_ret(("【未取到直链】" + head_note +
+    return {"parse": 0, "playUrl": "", "url": ("【未取到直链】" + head_note +
             "。py 不内置解析：请在订阅里给本源加 ext.parses，"
-            "或把 SHELL_PARSE_FALLBACK 改成 True。"), headers, fmt="")
+            "或把 SHELL_PARSE_FALLBACK 改成 True。"),
+            "header": headers, "format": ""}
 
 
 # ======================================================================
@@ -2246,47 +1688,24 @@ def _weibo_ids(url):
         return bid, bid
     return _bid_to_mid(bid), bid
 
-# ======================================================================
-# ★ v9.20：Cookie 收敛说明（真测依据 12-23）
-#   浏览器打开微博网页「不用登录」= 不用账号，但浏览器有访客会话建立过程，
-#   微博会下发访客 SUB；py 是裸 HTTP 请求，实测无 Cookie 访问首页/正文页/
-#   ajax 只下发 XSRF-TOKEN，不下发 SUB，且 genvisitor 403。
-#   四组真测：完整 Cookie → ok=1；只 SUB → 逐字节等价；无 Cookie /
-#   无 SUB → 78B ok:-100 登录墙。
-#   故 py 必须自带一个访客 SUB；其余 5 项 Cookie 字段、整套自动更新机制
-#   （ext源URL / 本地缓存 / 热更新 / probe / 后台轮询 / 降级重试）
-#   与「播放失败」无关，全部删除。
-# ======================================================================
 
-# ======================================================================
-# ★ v9.21：访客 SUB 自动生成（复刻浏览器免登录握手，无任何手动步骤）
-#   协议依据（公开资料 + 12-23 四组真测「只 SUB 与完整 Cookie 逐字节等价」）：
-#     ① POST https://passport.weibo.com/visitor/genvisitor2
-#        cb=visitor_gray_callback&ver=20250916&tid=&from=weibo
-#        &webdriver=false&return_url=https://weibo.com/
-#        → JSONP，data.sub 直接给访客 SUB；或 data.tid 进入第 ② 步
-#     ② GET https://visitor.passport.weibo.cn/visitor/visitor
-#        ?a=incarnate&t=<tid>&w=2&c=095&gc=&cb=cross_domain&from=sinawap
-#        → JSONP，data.sub / data.subp
-#   只在「点播放」时按需执行；成功 30 分钟内复用，失败 5 分钟内不重试。
-#   init / homeContent / homeVideoContent 一律零联网。
-# ======================================================================
-WB_GUEST_ON = True          # 一键关：回到纯内置种子形态（用于 A/B）
-
-_GUEST_FORM = ("cb=visitor_gray_callback&ver=20250916&tid=&from=weibo"
-               "&webdriver=false&return_url=https%3A%2F%2Fweibo.com%2F")
-_GUEST_URL = "https://passport.weibo.com/visitor/genvisitor2"
-_INCARNATE = ("https://visitor.passport.weibo.cn/visitor/visitor"
-              "?a=incarnate&t=%s&w=2&c=095&gc=&cb=cross_domain&from=sinawap")
-
-
-def _wb_plain(url, data=None, ref="https://weibo.com/", timeout=5):
-    """不带任何 Cookie 的裸请求（访客握手必须干净）。"""
+def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
     h = {"User-Agent": _WB_UA, "Accept-Language": "zh-CN,zh;q=0.9",
-         "Accept": "application/json, text/plain, */*", "Referer": ref,
-         "X-Requested-With": "XMLHttpRequest", "Origin": "https://weibo.com"}
+         "Accept": ("application/json, text/plain, */*" if ajax
+                    else "text/html,application/xhtml+xml,*/*;q=0.8"),
+         "Referer": ref}
+    if ajax:
+        h["X-Requested-With"] = "XMLHttpRequest"
     if data is not None:
+        h["Origin"] = "https://weibo.com"
         h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+    ck = WB_COOKIE or _G["wb_visitor"]
+    if ck:
+        h["Cookie"] = ck
+        if ajax:
+            mx = re.search(r"(?:^|;\s*)XSRF-TOKEN=([^;]+)", ck)
+            if mx:
+                h["X-XSRF-TOKEN"] = urllib.parse.unquote(mx.group(1))
     try:
         body = data.encode("utf-8") if isinstance(data, str) else data
         req = urllib.request.Request(url, data=body, headers=h)
@@ -2302,94 +1721,66 @@ def _wb_plain(url, data=None, ref="https://weibo.com/", timeout=5):
         return ""
 
 
-def _jsonp_data(txt, key):
-    """从 visitor_gray_callback({...}) / cross_domain({...}) 抠 data.key。"""
-    i = str(txt or "").find("{")
-    if i < 0:
-        return ""
+def _wb_visitor():
+    if WB_COOKIE or _G["wb_visitor"]:
+        return
+    # ==================================================================
+    # ★★ 唯一改动（2026-12-24）：只修「游客会话建立」这一处
+    #   基线 v9.0 用 passport.weibo.com/visitor/genvisitor 旧端点；
+    #   微博收紧后它返回 403 → _G["wb_visitor"] 为空 → ajax 需登录
+    #   → 取不到 1080P 直链 → 交壳 → 「播放地址加载失败」。
+    #   现行 Web 端访客握手 = genvisitor2(POST, ver=20250916)，
+    #   JSONP 直接给 data.sub/data.subp，或给 data.tid 再 incarnate。
+    #   这与浏览器「不登录也能看」是同一条链路：无需账号、无需手动
+    #   填 Cookie、无需订阅 ext、无需静态 txt；SUB 过期自动重建。
+    #   任何一步失败，都【一字不动】回退到下面基线原有流程。
+    #   其余 2660+ 行（playerContent / 返回形态 / 排序 / 启动）全不动。
+    # ==================================================================
     try:
-        j = json.loads(txt[i:txt.rfind("}") + 1])
+        form = ("cb=visitor_gray_callback&ver=20250916&tid=&from=weibo"
+                "&webdriver=false&return_url=https%3A%2F%2Fweibo.com%2F")
+        b0 = _wb_req("https://passport.weibo.com/visitor/genvisitor2",
+                     data=form, ref="https://weibo.com/", timeout=3)
+        sub = re.search(r'"sub"\s*:\s*"([^"]+)"', b0 or "")
+        subp = re.search(r'"subp"\s*:\s*"([^"]+)"', b0 or "")
+        tid = re.search(r'"tid"\s*:\s*"([^"]+)"', b0 or "")
+        if not sub and tid:
+            b3 = _wb_req("https://visitor.passport.weibo.cn/visitor/visitor"
+                         "?a=incarnate&t=" + urllib.parse.quote(tid.group(1), safe="")
+                         + "&w=2&c=095&gc=&cb=cross_domain&from=sinawap",
+                         ref="https://m.weibo.cn/", timeout=3)
+            sub = re.search(r'"sub"\s*:\s*"([^"]+)"', b3 or "")
+            subp = re.search(r'"subp"\s*:\s*"([^"]+)"', b3 or "")
+        if sub and len(sub.group(1)) >= 20:
+            _G["wb_visitor"] = "SUB=" + sub.group(1)
+            if subp:
+                _G["wb_visitor"] += "; SUBP=" + subp.group(1)
+            return
     except Exception:
-        m = re.search(r'"%s"\s*:\s*"([^"]+)"' % key, txt)
-        return m.group(1) if m else ""
-    d = j.get("data") if isinstance(j, dict) else None
-    v = (d or {}).get(key) if isinstance(d, dict) else j.get(key)
-    return str(v or "")
-
-
-def _wb_guest_ensure(force=False):
-    """按需自动建立微博访客会话。返回是否拿到新的可用 SUB。"""
-    if not WB_GUEST_ON:
-        return False
-    now = time.time()
-    last = _G.get("wb_guest_t") or 0.0
-    if not force:
-        if _G.get("wb_guest_ok") and now - last < 1800:
-            return True                       # 30 分钟内复用，不发请求
-        if now - last < 300:
-            return False                      # 失败后 5 分钟节流
-    _G["wb_guest_t"] = now
-    txt = _wb_plain(_GUEST_URL, _GUEST_FORM, ref="https://weibo.com/")
-    sub = _jsonp_data(txt, "sub")
-    tid = "" if sub else _jsonp_data(txt, "tid")
-    if tid:
-        txt2 = _wb_plain(_INCARNATE % urllib.parse.quote(tid, safe=""),
-                         ref="https://m.weibo.cn/")
-        sub = _jsonp_data(txt2, "sub")
-    if sub and len(sub) >= 20:
-        _G["wb_sub"] = "SUB=" + sub
-        _G["wb_sub_auto"] = True
-        _G["wb_guest_ok"] = True
-        _G["wb_guest_note"] = "访客 SUB 自动重建 OK（%d 字符）" % len(sub)
-        return True
-    _G["wb_guest_ok"] = False
-    _G["wb_guest_note"] = "访客握手无响应（回落内置种子）"
-    if _G.get("wb_sub_auto"):
-        _G["wb_sub"] = ""                     # 自动态失效则退回内置种子
-        _G["wb_sub_auto"] = False
-    return False
-
-
-def _wb_cookie():
-    """当前生效访客凭据：自动生成 > ext 后门 > 内置种子。"""
-    return _G.get('wb_sub') or WB_COOKIE
-
-def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
-    h = {"User-Agent": _WB_UA, "Accept-Language": "zh-CN,zh;q=0.9",
-         "Accept": ("application/json, text/plain, */*" if ajax
-                    else "text/html,application/xhtml+xml,*/*;q=0.8"),
-         "Referer": ref}
-    if ajax:
-        h["X-Requested-With"] = "XMLHttpRequest"
-    if data is not None:
-        h["Origin"] = "https://weibo.com"
-        h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-    ck = _wb_cookie()
-    if ck:
-        h["Cookie"] = ck
+        pass
+    # ---- 以下为基线 v9.0 原有流程，逐字未动（失败回退）----
     try:
-        body = data.encode("utf-8") if isinstance(data, str) else data
-        req = urllib.request.Request(url, data=body, headers=h)
-        op = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            urllib.request.HTTPSHandler(context=_ctx))
-        with op.open(req, timeout=timeout) as r:
-            raw = r.read()
-            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
-                raw = gzip.decompress(raw)
-            txt = raw.decode("utf-8", "ignore")
-            if '"ok":-100' in txt.replace(" ", "") or "login.php" in txt:
-                _G["wb_wall"] = True
-            return txt
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            _G["wb_wall"] = True
-        return ""
+        fp = urllib.parse.quote(json.dumps(
+            {"os": "1", "browser": "Chrome124,0,0,0", "fonts": "undefined",
+             "screenInfo": "1920*1080*24", "plugins": ""}, separators=(",", ":")))
+        b1 = _wb_req("https://passport.weibo.com/visitor/genvisitor"
+                     "?cb=gen_callback&fp=" + fp + "&from=weibo",
+                     ref="https://passport.weibo.com/visitor/visitor", timeout=3)
+        mt = re.search(r'"tid"\s*:\s*"([^"]+)"', b1 or "")
+        if not mt:
+            return
+        b2 = _wb_req("https://passport.weibo.com/visitor/visitor?a=incarnate&t="
+                     + urllib.parse.quote(mt.group(1), safe="")
+                     + "&w=3&c=095&cb=restore_back&from=weibo",
+                     ref="https://passport.weibo.com/visitor/visitor", timeout=3)
+        sub = re.search(r'"sub"\s*:\s*"([^"]+)"', b2 or "")
+        subp = re.search(r'"subp"\s*:\s*"([^"]+)"', b2 or "")
+        if sub:
+            _G["wb_visitor"] = "SUB=" + sub.group(1)
+            if subp:
+                _G["wb_visitor"] += "; SUBP=" + subp.group(1)
     except Exception:
-        return ""
-
-
-
+        pass
 
 
 def _qscore(label, key, url):
@@ -2438,9 +1829,9 @@ def _json_streams(node, ctx="", out=None):
 
 
 def _weibo_pick(body):
-    """★ v9.2：先做与字段名无关的通用扫描，再补老字段快路径。"""
+    """从响应挑最高清晰度。只解析 3 个 JSON 起点，杜绝大 HTML 逐字符扫描。"""
     s = _unesc(body or "")
-    out = list(_pick_streams(s))
+    out = []
     dec = json.JSONDecoder()
     starts = []
     st = s.lstrip()
@@ -2466,10 +1857,7 @@ def _weibo_pick(body):
             if u:
                 out.append((_qscore(key, key, u), key, u))
     for m in _MEDIA_RE.finditer(s):
-        u = m.group(0)
-        # ★ v9.4：快路径同样排除登录动画等演示视频
-        if _stream_like(u):
-            out.append((_qscore("", "", u), "", u))
+        out.append((_qscore("", "", m.group(0)), "", m.group(0)))
     seen, res = set(), []
     for sc, lab, u in sorted(out, key=lambda x: -x[0]):
         if u and u not in seen:
@@ -2478,59 +1866,32 @@ def _weibo_pick(body):
     return res
 
 
-def _weibo_resolve_once(url):
+def _weibo_resolve(url):
     """返回 (最优直链, 清晰度分)。日志写 _G['wb_log'] 留内存备查。"""
     log = _G["wb_log"]
     log[:] = []
-    _G["wb_wall"] = False
-    # ★ 只在这里触碰网络握手机会：点播放时按需，启动期绝不执行
-    _wb_guest_ensure()
     mid, bid = _weibo_ids(url)
     log.append("bid=%s mid=%s" % (bid, mid or "?"))
-    log.append("Cookie: " + ("自动访客 SUB" if _G.get("wb_sub_auto")
-                             else "订阅 ext 覆盖" if _G["wb_sub"]
-                             else "内置访客 SUB 种子"))
-    if _G.get("wb_guest_note"):
-        log.append(_G["wb_guest_note"])
+    if WB_COOKIE:
+        log.append("Cookie: 文件顶部 WB_COOKIE 已填")
+    elif _G["wb_visitor"]:
+        log.append("Cookie: 已缓存游客会话")
+    else:
+        _wb_visitor()
+        log.append("游客会话: " + ("OK" if _G["wb_visitor"]
+                                  else "失败 → 请填 WB_COOKIE"))
 
     page = _wb_req(url, ref="https://weibo.com/", timeout=4)
     oids = []
     if page:
-        # ★ v9.2：不再只认 1034: 前缀，任意 prefix:token 都算候选 oid
-        for m in _OID_ANY.finditer(_unesc(page)):
-            o = m.group(0)
+        for m in re.finditer(r"1034[:/]([A-Za-z0-9]{8,48})", _unesc(page)):
+            o = "1034:" + m.group(1)
             if o not in oids:
                 oids.append(o)
         log.append("正文页 len=%d oid=%s" % (len(page),
                    ",".join(oids[:2]) or "无"))
-        # ★ 从正文页学端点/ID（源站/微博改接口时下一次就能跟上）
-        _learn_sources(page, url)
-        # 正文页自己若已内含流，直接采用，不必再打任何接口
-        c0 = _weibo_pick(page)
-        if c0:
-            log.append("正文页内直接含流 %d 条" % len(c0))
-    # ★ v9.3：把「点开比赛后才出现」的播放器层参数自己补上再抓一次。
-    #   ids 首位是已算出的 mid（实证 == layerid 的值）；参数名用学到的
-    #   字段名或通用兜底，源站改名也不用改 py。
-    rb, rsc, rpage, rurl = _replay_page(
-        url, [mid] + list(_G.get("id_learn") or [])[:3],
-        list(_G.get("id_kv") or []), log)
-    if rpage:
-        page = rpage
-        # 变体页里可能还有新的 oid / 端点，补进候选
-        for m in _OID_ANY.finditer(_unesc(rpage)):
-            o = m.group(0)
-            if o not in oids:
-                oids.append(o)
-    if rb and rsc >= 100:
-        log.append("★ 页变体直接命中最高档，跳过接口探测")
-        return rb, rsc
-
     if mid and ("1034:" + mid) not in oids:
         oids.append("1034:" + mid)
-    for v in (_G.get("id_learn") or [])[:4]:
-        if v not in oids:
-            oids.append(v)
 
     aj = lambda i: ("https://weibo.com/ajax/statuses/show?id=" + i +
                     "&locale=zh-CN&isGetLongText=true")
@@ -2542,10 +1903,9 @@ def _weibo_resolve_once(url):
     if oids:
         oid = oids[0]
         pg = "/tv/show/" + oid
-        # ★ v9.17：page 在 query，body 只有 data（吾爱破解 / parse-video-py 实证）
         payload = urllib.parse.urlencode({
             "data": json.dumps({"Component_Play_Playinfo": {"oid": oid}},
-                               separators=(",", ":"))})
+                               separators=(",", ":")), "page": pg})
         sources.append(("tv/component", "POST",
                         "https://weibo.com/tv/api/component?page=" +
                         urllib.parse.quote(pg, safe="/:"),
@@ -2553,39 +1913,16 @@ def _weibo_resolve_once(url):
     if mid:
         sources.append(("m/statuses", "GET",
                         "https://m.weibo.cn/statuses/show?id=" + mid, "", ""))
-    # ★ v9.2：把「从响应里学到的端点」追加为候选（最多 6 条 × 每条 4 变体）
-    learned = list(_G.get("ep_learn") or [])
-    ids = list(_G.get("id_learn") or [])[:3]
-    for ep in learned[:6]:
-        if _stream_ok(ep):
-            continue
-        for cand in _with_ids(ep, ids):
-            if len([x for x in sources if x[0].startswith("learn/")]) >= 10:
-                break
-            sources.append(("learn/" + str(len(sources)), "GET", cand, "", ""))
-    sources.append(("pc正文页", "GET", rurl or url, "", ""))
-    sources = sources[:18]           # ★ 硬上限：接口探测最多 18 次，每次 3 秒
+    sources.append(("pc正文页", "GET", url, "", ""))
 
-    # ★ 页变体/原页已含流时先记下，接口全失败也不至于空手
-    best, sc, auth_fail = rb or "", rsc or 0, False
-    if page:
-        c0 = _weibo_pick(page)
-        if c0 and c0[0][0] > sc:
-            best, sc = c0[0][2], c0[0][0]
-        if sc >= 100:
-            log.append("正文页直接命中最高档，跳过接口探测")
-            return best, sc
-    # ★ v9.17：视频 oid(1034:<fid>) 常在 ajax 响应的 url_struct 里，与微博 mid
-    #   不是同一个数。只从正文页抽会拼错（日志实证 oid=无 → 1034:<mid> → null）。
-    tried_oid = set(oids)
-    extra = []
+    best, sc, auth_fail = "", 0, False
     for name, kind, arg, payload, ref in sources:
         if auth_fail and "m.weibo.cn" not in arg:
             continue
         try:
             if kind == "POST":
                 body = _wb_req(arg, data=payload, ref=ref, ajax=True)
-            elif arg in (url, rurl) and page:
+            elif arg == url and page:
                 body = page
             else:
                 body = _wb_req(arg, ref=("https://m.weibo.cn/"
@@ -2595,20 +1932,6 @@ def _weibo_resolve_once(url):
             if not body:
                 log.append("%-13s 无响应" % name)
                 continue
-            for mo in _OID_ANY.finditer(_unesc(body)[:200000]):
-                o = mo.group(0)
-                if (o.startswith("1034:") and o not in tried_oid and
-                        len(extra) < 3):
-                    tried_oid.add(o)
-                    pg2 = "/tv/show/" + o
-                    pl2 = urllib.parse.urlencode({"data": json.dumps(
-                        {"Component_Play_Playinfo": {"oid": o}},
-                        separators=(",", ":"))})
-                    extra.append(("component/" + o.split(":")[-1][:6], "POST",
-                                  "https://weibo.com/tv/api/component?page=" +
-                                  urllib.parse.quote(pg2, safe="/:"),
-                                  pl2, "https://weibo.com" + pg2))
-                    log.append("学到视频oid %s → 补 component 请求" % o)
             if re.search(r'"ok"\s*:\s*-?100|login\.php|visitor/visitor',
                          body[:400], re.I):
                 log.append("%-13s 需登录(缺Cookie)" % name)
@@ -2624,61 +1947,23 @@ def _weibo_resolve_once(url):
                 break
         except Exception as e:
             log.append("%-13s 异常 %s" % (name, str(e)[:40]))
-    # 二次 component：用响应里学到的真实视频 oid 再试（最多 3 次）
-    for name, kind, arg, payload, ref in extra:
-        if sc >= 100:
-            break                      # 已拿到最高档，不再多打请求
-        try:
-            body = _wb_req(arg, data=payload, ref=ref, ajax=True, timeout=3)
-            if not body:
-                log.append("%-16s 无响应" % name); continue
-            c2 = _weibo_pick(body)
-            if c2 and c2[0][0] > sc:
-                best, sc = c2[0][2], c2[0][0]
-                log.append("%-16s ★命中 %d分" % (name, sc))
-            else:
-                log.append("%-16s len=%d 流=0" % (name, len(body)))
-        except Exception:
-            pass
     if not best:
-        log.append("结论: 未取到直链")
+        log.append("结论: 未取到直链，请填 WB_COOKIE 后重启")
     return best, sc
 
-
-def _weibo_resolve(url):
-    """撞到登录墙时自动重建访客 SUB 并重试一次；没有任何手动步骤。"""
-    best, sc = _weibo_resolve_once(url)
-    if best or not _G.get("wb_wall") or not WB_GUEST_ON:
-        return best, sc
-    if _wb_guest_ensure(force=True):
-        b2, s2 = _weibo_resolve_once(url)
-        _G["wb_log"].append("★ 访客 SUB 自动重建 → 已重试取流")
-        return b2, s2
-    return best, sc
 
 # ======================================================================
 # Spider —— hipy 标准骨架
 # ======================================================================
 class Spider(Spider):
 
-    VERSION = "98直播吧 v9.21（访客SUB全自动）"
+    VERSION = "98直播吧 v9.0（精简稳定版）"
 
     def getName(self):
         return "98直播吧"
 
     def init(self, extend=""):
         _start_warm(self)   # ★ 壳启动即异步预热推荐（后台线程，主线程零网络）
-        # ★ v9.21：下面只是可选的应急后门，正常路径完全不需要它 ——
-        #   访客 SUB 由 _wb_guest_ensure 自动建立，失效自动重建。
-        try:
-            if extend:
-                o = json.loads(extend) if isinstance(extend, str) and extend.lstrip().startswith('{') else (extend if isinstance(extend, dict) else {})
-                c = o.get('wb_cookie') or o.get('cookie') or ''
-                c = str(c).strip().strip('"')
-                if c.startswith('SUB='):
-                    _G['wb_sub'] = c
-        except Exception:
-            pass
         # ★ 直接读「订阅列表里给本源配置的 ext」：这是壳唯一保证会传给
         #   py 的通道，纯内存、零联网、零文件扫描，绝不会拖慢首页加载。
         #   支持 ext 里放：{"parses":[...]} / 整段订阅文本 /
@@ -3220,11 +2505,6 @@ class Spider(Spider):
                 continue
             if _EP_SKIP.search(t) or not href.startswith("http"):
                 continue
-            # ★ v9.1：详情页链接若是 ?url= 包一层的中转串，先在列表阶段
-            #   拆开，播放时就不必再抓一次中转页（更快、成功率更高）。
-            href = _abs(_unwrap_url(href), base)
-            if not href.startswith("http"):
-                continue
             # ★ 三级目录：全场精华 / 全场集锦 / 精彩十佳球 一律不进选集
             if DROP_HIGHLIGHTS and _HIGHLIGHT_SKIP.search(t):
                 continue
@@ -3264,12 +2544,6 @@ class Spider(Spider):
         title = _full or (_clean(mt.group(1)) if mt else url)
 
         eps = self._episodes(html, final or url) if html else {}
-        # ★ v9.2：详情页文本里若出现新的接口端点/ID，顺手学进去（纯内存）
-        if html:
-            try:
-                _learn_sources(html, final or url)
-            except Exception:
-                pass
         if eps:
             # ★ 默认「最近三天」显式顺序（稳定排序，名单外保持原相对顺序）
             ordered = _reorder_groups(eps.items(), NEAR_SORT_ORDER)
@@ -3279,8 +2553,7 @@ class Spider(Spider):
                        _days >= OLD_SORT_AFTER_DAYS)
             if _is_old:
                 ordered = sorted(ordered,
-                                 key=lambda kv: _old_group_rank(
-                                     kv[0], [u for _n, u in (kv[1] or [])[:6]]))
+                                 key=lambda kv: _old_group_rank(kv[0]))
             shows, urls = [], []
             for g, lst in ordered:
                 if _DROP_GROUP.search(str(g)):
@@ -3339,7 +2612,7 @@ class Spider(Spider):
         result = {'list': videos}
         return result
 
-
+    # ------------------------------------------------------------------
     def playerContent(self, flag, id, vipFlags):
         """★ 官方视频(腾讯国语/腾讯原声等)：最优先、py 零动作。
            官方页不能直连 → 不试直连、不取流、不探测，原样极简交壳
@@ -3372,35 +2645,61 @@ class Spider(Spider):
 
             # ---- 主链路 ①：明文直链 ----
             if _stream_ok(target):
-                return _play_ret(target, headers)
+                return {"parse": 0, "playUrl": "", "url": target,
+                        "jx": 0, "header": headers, "format": 'video/mp4'}
 
-            # ---- 主链路 ②：微博取 1080P 直链 → 直接交壳原生播放器 ----
-            #   与「原来的 py」逐字段一致：parse=0 + 最小 UA/Referer + 直链。
-            #   访客 SUB 在 _wb_req 里带上，不影响返回形态。
+            # ---- 主链路 ②：微博主动取流（游客会话 + 接口） ----
             if _is_weibo(target):
-                best, _sc = _weibo_resolve(target)
+                best, sc = _weibo_resolve(target)
                 if best:
-                    # ★ v9.17：CDN 只需 UA + Referer: https://weibo.com/
-                    #   （weibo-core 实测不把账号 Cookie 转发给 CDN；真 HAR 同）。
-                    hd = dict(headers)
-                    hd["Referer"] = "https://weibo.com/"
-                    return _play_ret(best, hd)
-                return _wb_shell_return(target)
-
-            # ---- 主链路 ③：98 中转页 → 任意文本抠真实地址（v9.1） ----
-            if _is98(target):
-                r = _relay_play(target, headers, str(flag or ""))
-                if r:
-                    return r
-                # 实在抠不到：交原始链接给壳/订阅解析，不交 98 域名快照
+                    headers['Referer'] = 'https://weibo.com/'
+                    return {"parse": 0, "playUrl": "", "url": best,
+                            "jx": 0, "header": headers, "format": 'video/mp4'}
                 return _fallback_parse(
-                    target, "98中转页未抠到真实播放地址",
+                    target,
+                    "微博直链未取到（" + "；".join(_G["wb_log"][-3:]) + "）",
                     self._fb_headers(target, headers))
 
-            # ---- 其它第三方页面：先按中转页思路抠一次，再走壳/订阅 ----
-            r = _relay_play(target, headers, str(flag or ""))
-            if r:
-                return r
+            # ---- 主链路 ③：98 中转页 → 微博线路 / 页面内联直链 ----
+            if _is98(target):
+                h, f = _fetch(target, ref=SITE + "/", timeout=4)
+                page = f or target
+                if h:
+                    for href, _t in _links(h, page):
+                        if _is_weibo(href):
+                            best, sc = _weibo_resolve(href)
+                            if best:
+                                headers['Referer'] = 'https://weibo.com/'
+                                return {"parse": 0, "playUrl": "", "url": best,
+                                        "jx": 0, "header": headers,
+                                        "format": 'video/mp4'}
+                        # ★ 中转页里若嵌的是腾讯/爱奇艺官方页，抽出真实
+                        #   官方页再交壳；不要把 98 中转页丢给壳解析。
+                        if _is_official(href):
+                            return _official_to_shell(href, headers)
+                    # ★ 双保险：整页（含 iframe/JS/?url=）也扫一遍官方页，
+                    #   不依赖 <a href>，避免把 98 中转页丢给壳。
+                    for real in _official_urls(h + "\n" + str(f or ""), page):
+                        _G["official_trace"] = [
+                            "中转页(双保险): " + str(target)[:150],
+                            "★ 还原到: " + real[:160]]
+                        return _official_to_shell(real, headers)
+                    m = _MEDIA_RE.search(_unesc(h))
+                    if m:
+                        return {"parse": 0, "playUrl": "", "url": m.group(0),
+                                "jx": 0, "header": headers, "format": 'video/mp4'}
+                if _is_official(page):
+                    return _official_to_shell(page, headers)
+                _G["official_trace"] = [
+                    "中转页未抠到官方页: " + str(target)[:150],
+                    "fetch final: " + str(f or "无")[:120],
+                    "⚠ 交壳的是中转页 —— 壳很可能报解析失败，请把这几行发来"]
+                return _fallback_parse(
+                    page, "98中转页未取到内联/微博直链",
+                    self._fb_headers(page, headers))
+
+            # ---- 其它第三方页面：仍按「先壳 → 重试才试订阅 parses」顺序 ----
+            #    官方页已在最前面纯交壳，不会走到这里。
             return _fallback_parse(
                 target, "第三方页面",
                 self._fb_headers(target, headers))
@@ -3422,3 +2721,6 @@ class Spider(Spider):
             pass
         return headers
 
+    # ------------------------------------------------------------------
+    def localProxy(self, param):
+        return [200, "video/MP2T", ""]

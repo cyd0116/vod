@@ -1724,33 +1724,17 @@ def _wb_req(url, data=None, ref="https://weibo.com/", ajax=False, timeout=4):
 def _wb_visitor():
     if WB_COOKIE or _G["wb_visitor"]:
         return
-    # ==================================================================
-    # ★★ 唯一改动（2026-12-24）：只修「游客会话建立」这一处
-    #   基线 v9.0 用 passport.weibo.com/visitor/genvisitor 旧端点；
-    #   微博收紧后它返回 403 → _G["wb_visitor"] 为空 → ajax 需登录
-    #   → 取不到 1080P 直链 → 交壳 → 「播放地址加载失败」。
-    #   现行 Web 端访客握手 = genvisitor2(POST, ver=20250916)，
-    #   JSONP 直接给 data.sub/data.subp，或给 data.tid 再 incarnate。
-    #   这与浏览器「不登录也能看」是同一条链路：无需账号、无需手动
-    #   填 Cookie、无需订阅 ext、无需静态 txt；SUB 过期自动重建。
-    #   任何一步失败，都【一字不动】回退到下面基线原有流程。
-    #   其余 2660+ 行（playerContent / 返回形态 / 排序 / 启动）全不动。
-    # ==================================================================
+    # ★ 唯一改动：旧 genvisitor 端点被收紧时，先试现行 Web 端访客握手。
+    #   只写基线原有的 _G["wb_visitor"]；任何失败都静默回退到下面基线
+    #   原有流程（含它自己的 tid -> incarnate），不引入新域名/新参数。
     try:
-        form = ("cb=visitor_gray_callback&ver=20250916&tid=&from=weibo"
-                "&webdriver=false&return_url=https%3A%2F%2Fweibo.com%2F")
         b0 = _wb_req("https://passport.weibo.com/visitor/genvisitor2",
-                     data=form, ref="https://weibo.com/", timeout=3)
+                     data=("cb=visitor_gray_callback&ver=20250916&tid="
+                           "&from=weibo&webdriver=false"
+                           "&return_url=https%3A%2F%2Fweibo.com%2F"),
+                     ref="https://weibo.com/", timeout=3)
         sub = re.search(r'"sub"\s*:\s*"([^"]+)"', b0 or "")
         subp = re.search(r'"subp"\s*:\s*"([^"]+)"', b0 or "")
-        tid = re.search(r'"tid"\s*:\s*"([^"]+)"', b0 or "")
-        if not sub and tid:
-            b3 = _wb_req("https://visitor.passport.weibo.cn/visitor/visitor"
-                         "?a=incarnate&t=" + urllib.parse.quote(tid.group(1), safe="")
-                         + "&w=2&c=095&gc=&cb=cross_domain&from=sinawap",
-                         ref="https://m.weibo.cn/", timeout=3)
-            sub = re.search(r'"sub"\s*:\s*"([^"]+)"', b3 or "")
-            subp = re.search(r'"subp"\s*:\s*"([^"]+)"', b3 or "")
         if sub and len(sub.group(1)) >= 20:
             _G["wb_visitor"] = "SUB=" + sub.group(1)
             if subp:
@@ -1758,7 +1742,7 @@ def _wb_visitor():
             return
     except Exception:
         pass
-    # ---- 以下为基线 v9.0 原有流程，逐字未动（失败回退）----
+    # ---- 以下为基线原有流程，逐字未动 ----
     try:
         fp = urllib.parse.quote(json.dumps(
             {"os": "1", "browser": "Chrome124,0,0,0", "fonts": "undefined",
